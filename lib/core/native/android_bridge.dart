@@ -15,7 +15,7 @@ class AppVersionInfo {
   final String versionName;
   final int versionCode;
 
-  static const fallback = AppVersionInfo(versionName: '1.0.2', versionCode: 3);
+  static const fallback = AppVersionInfo(versionName: '1.1.0', versionCode: 4);
 
   factory AppVersionInfo.fromMap(Map<Object?, Object?> map) => AppVersionInfo(
     versionName: (map['versionName'] as String?)?.trim().isNotEmpty == true
