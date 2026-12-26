@@ -1,0 +1,305 @@
+package com.openwakeup.openwakeup
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.concurrent.TimeUnit
+
+data class NativeNode(val node: Int, val start: String, val end: String)
+
+data class NativeCourse(
+    val id: Int,
+    val name: String,
+    val room: String,
+    val teacher: String,
+    val day: Int,
+    val startNode: Int,
+    val step: Int,
+    val startWeek: Int,
+    val endWeek: Int,
+    val weekType: Int,
+    val colorIdx: Int,
+    val customStart: String,
+    val customEnd: String,
+    val reminderEnabled: Boolean
+) {
+    val endNode: Int get() = startNode + step - 1
+}
+
+data class NativeTimetable(
+    val termName: String,
+    val startDate: String,
+    val maxWeek: Int,
+    val nodeCount: Int,
+    val showWeekend: Boolean,
+    val nodes: List<NativeNode>,
+    val items: List<NativeCourse>
+)
+
+data class NativeReminderSettings(
+    val enabled: Boolean = true,
+    val leadMinutes: Int = 15,
+    val dailyBriefEnabled: Boolean = true,
+    val dailyBriefHour: Int = 7,
+    val dailyBriefMinute: Int = 30,
+    val ongoingNotificationEnabled: Boolean = false
+)
+
+data class NativeWidgetSettings(
+    val glassAlpha: Float = 0.84f,
+    val showTomorrowAfterFinish: Boolean = true,
+    val weekWidgetShowWeekend: Boolean = false,
+    val showRoom: Boolean = true
+)
+
+data class NativeResolvedCourse(
+    val course: NativeCourse,
+    val startTime: String,
+    val endTime: String,
+    val startMin: Int,
+    val endMin: Int
+)
+
+object ScheduleStoreNative {
+    private const val PREFS_NAME = "openwakeup_native_store"
+    private const val KEY_TIMETABLE = "timetable_json"
+    private const val KEY_REMINDER = "reminder_json"
+    private const val KEY_WIDGET = "widget_json"
+    private const val KEY_SCHEDULED_IDS = "scheduled_alarm_ids"
+    private const val KEY_SCHEDULED_COUNT = "scheduled_alarm_count"
+
+    val WEEKDAY_SHORT = arrayOf("一", "二", "三", "四", "五", "六", "日")
+
+    val COURSE_PALETTE_ARGB = intArrayOf(
+        0xFF38BDF8.toInt(),
+        0xFF34D399.toInt(),
+        0xFFFB923C.toInt(),
+        0xFFA78BFA.toInt(),
+        0xFFFB7185.toInt(),
+        0xFF22D3EE.toInt(),
+        0xFFFACC15.toInt(),
+        0xFFF472B6.toInt(),
+        0xFF60A5FA.toInt(),
+        0xFF4ADE80.toInt(),
+        0xFFC084FC.toInt(),
+        0xFF2DD4BF.toInt()
+    )
+
+    private val DEFAULT_NODES = listOf(
+        NativeNode(1, "08:00", "08:45"),
+        NativeNode(2, "08:55", "09:40"),
+        NativeNode(3, "10:00", "10:45"),
+        NativeNode(4, "10:55", "11:40"),
+        NativeNode(5, "14:00", "14:45"),
+        NativeNode(6, "14:55", "15:40"),
+        NativeNode(7, "16:00", "16:45"),
+        NativeNode(8, "16:55", "17:40"),
+        NativeNode(9, "19:00", "19:45"),
+        NativeNode(10, "19:55", "20:40"),
+        NativeNode(11, "20:50", "21:35"),
+        NativeNode(12, "21:40", "22:25")
+    )
+
+    fun saveAll(
+        context: Context,
+        timetableJson: String,
+        reminderJson: String,
+        widgetJson: String
+    ) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TIMETABLE, timetableJson)
+            .putString(KEY_REMINDER, reminderJson)
+            .putString(KEY_WIDGET, widgetJson)
+            .apply()
+    }
+
+    fun saveScheduledAlarmIds(context: Context, ids: Set<Int>) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SCHEDULED_IDS, ids.joinToString(","))
+            .putInt(KEY_SCHEDULED_COUNT, ids.size)
+            .apply()
+    }
+
+    fun getScheduledAlarmIds(context: Context): List<Int> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SCHEDULED_IDS, "") ?: ""
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").mapNotNull { it.trim().toIntOrNull() }
+    }
+
+    fun getScheduledCount(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_SCHEDULED_COUNT, 0)
+
+    fun loadTimetable(context: Context): NativeTimetable? {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_TIMETABLE, null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val nodesArr = obj.optJSONArray("nodes") ?: JSONArray()
+            val nodes = mutableListOf<NativeNode>()
+            for (i in 0 until nodesArr.length()) {
+                val n = nodesArr.optJSONObject(i) ?: continue
+                nodes.add(
+                    NativeNode(
+                        node = n.optInt("node", i + 1),
+                        start = n.optString("start", "08:00"),
+                        end = n.optString("end", "08:45")
+                    )
+                )
+            }
+            val itemsArr = obj.optJSONArray("items") ?: JSONArray()
+            val items = mutableListOf<NativeCourse>()
+            for (i in 0 until itemsArr.length()) {
+                val c = itemsArr.optJSONObject(i) ?: continue
+                items.add(
+                    NativeCourse(
+                        id = c.optInt("id", i + 1),
+                        name = c.optString("name", "未命名课程"),
+                        room = c.optString("room", ""),
+                        teacher = c.optString("teacher", ""),
+                        day = c.optInt("day", 1).coerceIn(1, 7),
+                        startNode = c.optInt("start_node", 1).coerceAtLeast(1),
+                        step = c.optInt("step", 2).coerceAtLeast(1),
+                        startWeek = c.optInt("start_week", 1).coerceAtLeast(1),
+                        endWeek = c.optInt("end_week", 16).coerceAtLeast(1),
+                        weekType = c.optInt("week_type", 0),
+                        colorIdx = c.optInt("color_idx", 0),
+                        customStart = c.optString("custom_start", ""),
+                        customEnd = c.optString("custom_end", ""),
+                        reminderEnabled = c.optBoolean("reminder_enabled", true)
+                    )
+                )
+            }
+            NativeTimetable(
+                termName = obj.optString("term_name", "我的课表"),
+                startDate = obj.optString("start_date", ""),
+                maxWeek = obj.optInt("max_week", 20).coerceIn(1, 30),
+                nodeCount = obj.optInt("node_count", 12).coerceIn(6, 16),
+                showWeekend = obj.optBoolean("show_weekend", false),
+                nodes = if (nodes.isEmpty()) DEFAULT_NODES else nodes,
+                items = items
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun loadReminderSettings(context: Context): NativeReminderSettings {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_REMINDER, null) ?: return NativeReminderSettings()
+        return try {
+            val obj = JSONObject(raw)
+            NativeReminderSettings(
+                enabled = obj.optBoolean("enabled", true),
+                leadMinutes = obj.optInt("lead_minutes", 15).coerceIn(1, 120),
+                dailyBriefEnabled = obj.optBoolean("daily_brief_enabled", true),
+                dailyBriefHour = obj.optInt("daily_brief_hour", 7).coerceIn(0, 23),
+                dailyBriefMinute = obj.optInt("daily_brief_minute", 30).coerceIn(0, 59),
+                ongoingNotificationEnabled = obj.optBoolean("ongoing_notification_enabled", false)
+            )
+        } catch (_: Exception) {
+            NativeReminderSettings()
+        }
+    }
+
+    fun loadWidgetSettings(context: Context): NativeWidgetSettings {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_WIDGET, null) ?: return NativeWidgetSettings()
+        return try {
+            val obj = JSONObject(raw)
+            NativeWidgetSettings(
+                glassAlpha = obj.optDouble("glass_alpha", 0.84).toFloat().coerceIn(0.35f, 1.0f),
+                showTomorrowAfterFinish = obj.optBoolean("show_tomorrow_after_finish", true),
+                weekWidgetShowWeekend = obj.optBoolean("week_widget_show_weekend", false),
+                showRoom = obj.optBoolean("show_room", true)
+            )
+        } catch (_: Exception) {
+            NativeWidgetSettings()
+        }
+    }
+
+    fun colorForCourse(colorIdx: Int): Int {
+        val idx = ((colorIdx % COURSE_PALETTE_ARGB.size) + COURSE_PALETTE_ARGB.size) % COURSE_PALETTE_ARGB.size
+        return COURSE_PALETTE_ARGB[idx]
+    }
+
+    /** Returns 1=Mon..7=Sun from Calendar. */
+    fun isoWeekday(cal: Calendar): Int {
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        return if (dow == Calendar.SUNDAY) 7 else dow - 1
+    }
+
+    fun calcCurrentWeek(startDate: String, maxWeek: Int, target: Calendar = Calendar.getInstance()): Int {
+        val parts = startDate.trim().split("-", "/")
+        if (parts.size != 3) return 0
+        val y = parts[0].toIntOrNull() ?: return 0
+        val m = parts[1].toIntOrNull() ?: return 0
+        val d = parts[2].toIntOrNull() ?: return 0
+
+        val startCal = Calendar.getInstance().apply {
+            set(y, m - 1, d, 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        // Align to Monday of start week
+        val startIso = isoWeekday(startCal)
+        startCal.add(Calendar.DAY_OF_YEAR, -(startIso - 1))
+
+        val refCal = (target.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val diffMillis = refCal.timeInMillis - startCal.timeInMillis
+        if (diffMillis < 0) return 0
+        val diffDays = TimeUnit.MILLISECONDS.toDays(diffMillis).toInt()
+        val week = diffDays / 7 + 1
+        return if (week > maxWeek.coerceAtLeast(1)) 0 else week
+    }
+
+    fun isCourseActiveInWeek(course: NativeCourse, week: Int): Boolean {
+        if (week <= 0) return true
+        if (week < course.startWeek || week > course.endWeek) return false
+        if (course.weekType == 1 && week % 2 == 0) return false
+        if (course.weekType == 2 && week % 2 == 1) return false
+        return true
+    }
+
+    fun parseHhMmToMin(raw: String): Int {
+        val p = raw.trim().split(":")
+        if (p.size < 2) return -1
+        val hh = p[0].toIntOrNull() ?: return -1
+        val mm = p[1].toIntOrNull() ?: return -1
+        if (hh !in 0..23 || mm !in 0..59) return -1
+        return hh * 60 + mm
+    }
+
+    fun resolveTimeRange(course: NativeCourse, nodes: List<NativeNode>): Pair<String, String> {
+        if (course.customStart.isNotBlank() && course.customEnd.isNotBlank()) {
+            return course.customStart to course.customEnd
+        }
+        val list = if (nodes.isEmpty()) DEFAULT_NODES else nodes
+        val sIdx = (course.startNode - 1).coerceIn(0, list.lastIndex)
+        val eIdx = (course.startNode + course.step - 2).coerceIn(sIdx, list.lastIndex)
+        return list[sIdx].start to list[eIdx].end
+    }
+
+    fun coursesForDate(timetable: NativeTimetable, date: Calendar): List<NativeResolvedCourse> {
+        val rawWeek = calcCurrentWeek(timetable.startDate, timetable.maxWeek, date)
+        val effectiveWeek = if (rawWeek > 0) rawWeek else 1
+        val weekday = isoWeekday(date)
+        return timetable.items
+            .filter { it.day == weekday && isCourseActiveInWeek(it, effectiveWeek) }
+            .sortedBy { it.startNode }
+            .map { course ->
+                val (st, et) = resolveTimeRange(course, timetable.nodes)
+                val sMin = parseHhMmToMin(st).let { if (it >= 0) it else 8 * 60 }
+                val eMin = parseHhMmToMin(et).let { if (it > sMin) it else sMin + 90 }
+                NativeResolvedCourse(course, st, et, sMin, eMin)
+            }
+    }
+}

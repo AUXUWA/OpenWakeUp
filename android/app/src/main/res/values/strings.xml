@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_today_label">今日课表 · 液态玻璃</string>
+    <string name="widget_today_desc">实时查看今日与下一节课程、教室与上下课时间</string>
+    <string name="widget_week_label">本周课表 · 液态玻璃</string>
+    <string name="widget_week_desc">桌面速览本周课程安排，支持 5 天或 7 天列</string>
+</resources>
