@@ -453,7 +453,11 @@ class _OpenWakeUpTopBar extends StatelessWidget implements PreferredSizeWidget {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            pageBg.withValues(alpha: isDark ? 0.88 : 0.86),
+            pageBg.withValues(
+              alpha: tabIndex == 0
+                  ? (isDark ? 0.68 : 0.72)
+                  : (isDark ? 0.88 : 0.86),
+            ),
             pageBg.withValues(alpha: 0.0),
           ],
         ),

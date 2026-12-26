@@ -226,94 +226,159 @@ class _TimetableViewState extends State<TimetableView> {
     final bottomInset = BottomInsetScope.of(context);
     final effectiveSlotHeight = _pinchLiveHeight ?? timetable.slotHeight;
     final gridMode = widget.gridMode;
+    final safeWeek = widget.viewWeek.clamp(1, timetable.maxWeek);
+
+    final todayCourses = coursesForDate(timetable, ctrl.now, now: ctrl.now);
+    final hasLiveIsland = todayCourses.any(
+      (c) =>
+          c.phase == CourseLivePhase.ongoing ||
+          c.phase == CourseLivePhase.upcoming,
+    );
+
+    final viewWeekActiveItems = timetable.items
+        .where((it) => isCourseActiveInWeek(it, safeWeek))
+        .toList();
+    final showWeekendForHeader =
+        timetable.showWeekend || viewWeekActiveItems.any((it) => it.day > 5);
+    final headerDayCount = showWeekendForHeader ? 7 : 5;
+
+    // Reserve exact space for floating chrome so initial scroll position sits
+    // cleanly below the floating weekday capsule while allowing content to
+    // scroll fluidly underneath it for real GPU Liquid Glass refraction.
+    final islandReserve = hasLiveIsland ? 52.0 : 0.0;
+    final capsuleReserve = gridMode ? 60.0 : 54.0;
+    final scrollTopPad = topPad + islandReserve + capsuleReserve;
 
     return Stack(
       children: [
-        Column(
-          children: [
-            // Dynamic Island Live Course Capsule (collapses to 0 when idle)
-            Padding(
-              padding: EdgeInsets.fromLTRB(12, topPad + 4, 12, 2),
-              child: LiveCourseIsland(controller: ctrl),
-            ),
-            // Parallax Horizontal Week Pager + Pinch-to-Zoom Gesture
-            Expanded(
-              child: GestureDetector(
-                onScaleStart: gridMode ? _onScaleStart : null,
-                onScaleUpdate: gridMode ? _onScaleUpdate : null,
-                onScaleEnd: gridMode ? _onScaleEnd : null,
-                child: PageView.builder(
-                  controller: _pageController,
-                  itemCount: timetable.maxWeek,
-                  onPageChanged: (index) {
-                    HapticFeedback.selectionClick();
-                    widget.onWeekChanged(index + 1);
-                  },
-                  itemBuilder: (context, index) {
-                    final week = index + 1;
-                    return AnimatedBuilder(
-                      animation: _pageController,
-                      builder: (context, child) {
-                        var delta = 0.0;
-                        if (_pageController.hasClients &&
-                            _pageController.position.haveDimensions) {
-                          delta = ((_pageController.page ?? index.toDouble()) -
-                                  index)
-                              .clamp(-1.0, 1.0);
-                        }
-                        final absDelta = delta.abs();
-                        final scale = 1.0 - 0.045 * absDelta;
-                        final opacity = (1.0 - 0.28 * absDelta).clamp(0.65, 1.0);
-                        return Opacity(
-                          opacity: opacity,
-                          child: Transform.translate(
-                            offset: Offset(-delta * 16.0, 0),
-                            child: Transform.scale(scale: scale, child: child),
-                          ),
-                        );
-                      },
-                      child: SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(
-                          10,
-                          2,
-                          10,
-                          bottomInset + 22,
+        // 1. Edge-to-edge frameless aurora canvas with soft top feather mask
+        Positioned.fill(
+          child: ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (bounds) {
+              final h = math.max(1.0, bounds.height);
+              final s0 = ((topPad - 46) / h).clamp(0.0, 0.45);
+              final s1 = ((topPad + 6) / h).clamp(s0 + 0.01, 0.55);
+              return LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: const [
+                  Color(0x00FFFFFF),
+                  Color(0xA6FFFFFF),
+                  Color(0xFFFFFFFF),
+                  Color(0xFFFFFFFF),
+                ],
+                stops: [0.0, s0, s1, 1.0],
+              ).createShader(bounds);
+            },
+            child: GestureDetector(
+              onScaleStart: gridMode ? _onScaleStart : null,
+              onScaleUpdate: gridMode ? _onScaleUpdate : null,
+              onScaleEnd: gridMode ? _onScaleEnd : null,
+              child: PageView.builder(
+                controller: _pageController,
+                itemCount: timetable.maxWeek,
+                onPageChanged: (index) {
+                  HapticFeedback.selectionClick();
+                  widget.onWeekChanged(index + 1);
+                },
+                itemBuilder: (context, index) {
+                  final week = index + 1;
+                  return AnimatedBuilder(
+                    animation: _pageController,
+                    builder: (context, child) {
+                      var delta = 0.0;
+                      if (_pageController.hasClients &&
+                          _pageController.position.haveDimensions) {
+                        delta =
+                            ((_pageController.page ?? index.toDouble()) - index)
+                                .clamp(-1.0, 1.0);
+                      }
+                      final absDelta = delta.abs();
+                      final scale = 1.0 - 0.045 * absDelta;
+                      final opacity = (1.0 - 0.28 * absDelta).clamp(0.65, 1.0);
+                      return Opacity(
+                        opacity: opacity,
+                        child: Transform.translate(
+                          offset: Offset(-delta * 16.0, 0),
+                          child: Transform.scale(scale: scale, child: child),
                         ),
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 280),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          child: gridMode
-                              ? _WeekGridCard(
-                                  key: ValueKey('grid_$week'),
-                                  controller: ctrl,
-                                  timetable: timetable,
-                                  week: week,
-                                  currentWeek: curWeek,
-                                  slotHeight: effectiveSlotHeight,
-                                )
-                              : _WeekListView(
-                                  key: ValueKey('list_$week'),
-                                  controller: ctrl,
-                                  timetable: timetable,
-                                  week: week,
-                                  selectedDay: _selectedDayFilter,
-                                  onSelectDay: (d) =>
-                                      setState(() => _selectedDayFilter = d),
-                                ),
-                        ),
+                      );
+                    },
+                    child: SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        gridMode ? 16 : 12,
+                        scrollTopPad,
+                        gridMode ? 16 : 12,
+                        bottomInset + 24,
                       ),
-                    );
-                  },
-                ),
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 280),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: gridMode
+                            ? _WeekGridCanvas(
+                                key: ValueKey('grid_$week'),
+                                controller: ctrl,
+                                timetable: timetable,
+                                week: week,
+                                currentWeek: curWeek,
+                                slotHeight: effectiveSlotHeight,
+                              )
+                            : _WeekListView(
+                                key: ValueKey('list_$week'),
+                                controller: ctrl,
+                                timetable: timetable,
+                                week: week,
+                                selectedDay: _selectedDayFilter,
+                              ),
+                      ),
+                    ),
+                  );
+                },
               ),
             ),
-          ],
+          ),
         ),
-        // Live Pinch-to-Zoom Glass HUD Pill
+
+        // 2. Floating Dynamic Island + Floating Liquid-Glass Weekday Capsule
+        Positioned(
+          top: topPad + 2,
+          left: 10,
+          right: 10,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LiveCourseIsland(controller: ctrl),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 240),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                child: gridMode
+                    ? _FloatingWeekdayCapsule(
+                        key: ValueKey('wk_${safeWeek}_$headerDayCount'),
+                        timetable: timetable,
+                        week: safeWeek,
+                        currentWeek: curWeek,
+                        dayCount: headerDayCount,
+                        now: ctrl.now,
+                      )
+                    : _FloatingDayFilterCapsule(
+                        key: const ValueKey('day_filter_capsule'),
+                        selectedDay: _selectedDayFilter,
+                        onSelectDay: (d) =>
+                            setState(() => _selectedDayFilter = d),
+                      ),
+              ),
+            ],
+          ),
+        ),
+
+        // 3. Live Pinch-to-Zoom Glass HUD Pill
         if (_pinchLiveHeight != null)
           Positioned(
-            top: topPad + 76,
+            top: scrollTopPad + 12,
             left: 0,
             right: 0,
             child: IgnorePointer(
@@ -346,8 +411,269 @@ class _TimetableViewState extends State<TimetableView> {
   }
 }
 
-class _WeekGridCard extends StatelessWidget {
-  const _WeekGridCard({
+/// Floating Liquid-Glass Weekday Capsule anchored cleanly under the top bar.
+/// Courses scroll smoothly underneath it to create live optical refraction,
+/// while keeping month, weekday, and date columns pinned and aligned.
+class _FloatingWeekdayCapsule extends StatelessWidget {
+  const _FloatingWeekdayCapsule({
+    super.key,
+    required this.timetable,
+    required this.week,
+    required this.currentWeek,
+    required this.dayCount,
+    required this.now,
+  });
+
+  final Timetable timetable;
+  final int week;
+  final int currentWeek;
+  final int dayCount;
+  final DateTime now;
+
+  static const double _axisWidth = 36.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final glassOn = LiquidGlassScope.of(context);
+    final weekMonday = weekMondayFor(timetable, week);
+    final highlightToday = currentWeek > 0 && week == currentWeek;
+    final todayWeekday = now.weekday;
+    const radius = 18.0;
+
+    final inner = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5.5),
+      child: Row(
+        children: [
+          SizedBox(
+            width: _axisWidth,
+            child: Text(
+              weekMonday != null ? '${weekMonday.month}月' : '节',
+              textAlign: TextAlign.center,
+              style: AppTextStyle.caption2
+                  .of(context, emphasized: true)
+                  .copyWith(
+                    color: cs.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+            ),
+          ),
+          Expanded(
+            child: Row(
+              children: [
+                for (var d = 0; d < dayCount; d++)
+                  Expanded(
+                    child: Builder(
+                      builder: (context) {
+                        final dayNum = d + 1;
+                        final isToday =
+                            highlightToday && dayNum == todayWeekday;
+                        final colDate = weekMonday?.add(Duration(days: d));
+                        return AnimatedContainer(
+                          duration: const Duration(milliseconds: 220),
+                          margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                          padding: const EdgeInsets.symmetric(vertical: 4.5),
+                          decoration: ShapeDecoration(
+                            gradient: isToday
+                                ? LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      cs.primary,
+                                      Color.lerp(
+                                        cs.primary,
+                                        cs.secondary,
+                                        0.35,
+                                      )!,
+                                    ],
+                                  )
+                                : null,
+                            shape: RoundedSuperellipseBorder(
+                              borderRadius: AppRadius.all(11),
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                kWeekdayShort[d],
+                                maxLines: 1,
+                                style: AppTextStyle.caption2
+                                    .of(context, emphasized: true)
+                                    .copyWith(
+                                      color: isToday
+                                          ? cs.onPrimary
+                                          : cs.onSurface,
+                                    ),
+                              ),
+                              if (colDate != null)
+                                Text(
+                                  colDate.day == 1
+                                      ? '${colDate.month}月'
+                                      : '${colDate.day}',
+                                  maxLines: 1,
+                                  style: AppTextStyle.caption2
+                                      .of(context, emphasized: isToday)
+                                      .copyWith(
+                                        fontSize: 10.0,
+                                        height: 1.2,
+                                        color: isToday
+                                            ? cs.onPrimary.withValues(
+                                                alpha: 0.92,
+                                              )
+                                            : cs.onSurfaceVariant.withValues(
+                                                alpha: 0.78,
+                                              ),
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (glassOn) {
+      return LiquidGlass(
+        style: LiquidGlassStyle.regular(cs),
+        borderRadius: AppRadius.all(radius),
+        shadows: menuShadows(cs, 0.36),
+        child: inner,
+      );
+    }
+
+    return ClipRSuperellipse(
+      borderRadius: AppRadius.all(radius),
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          color: SurfaceLevel.floatingOf(
+            cs,
+          ).colorOf(cs).withValues(alpha: dark ? 0.88 : 0.92),
+          shape: RoundedSuperellipseBorder(
+            borderRadius: AppRadius.all(radius),
+            side: BorderSide(
+              color: (dark ? Colors.white : Colors.black).withValues(
+                alpha: dark ? 0.12 : 0.06,
+              ),
+              width: 0.8,
+            ),
+          ),
+          shadows: menuShadows(cs, 0.28),
+        ),
+        child: inner,
+      ),
+    );
+  }
+}
+
+/// Floating Liquid-Glass Day Filter Capsule used in List View mode.
+class _FloatingDayFilterCapsule extends StatelessWidget {
+  const _FloatingDayFilterCapsule({
+    super.key,
+    required this.selectedDay,
+    required this.onSelectDay,
+  });
+
+  final int selectedDay;
+  final ValueChanged<int> onSelectDay;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final dark = cs.brightness == Brightness.dark;
+    final glassOn = LiquidGlassScope.of(context);
+    const radius = 18.0;
+
+    final inner = Padding(
+      padding: const EdgeInsets.all(6),
+      child: Row(
+        children: [
+          for (var d = 0; d <= 7; d++)
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(right: d < 7 ? 4 : 0),
+                child: GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    onSelectDay(d);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    height: 32,
+                    decoration: ShapeDecoration(
+                      color: selectedDay == d
+                          ? cs.primary
+                          : cs.onSurface.withValues(alpha: dark ? 0.07 : 0.05),
+                      shape: AppShape.full,
+                    ),
+                    child: Center(
+                      child: Text(
+                        d == 0 ? '全' : kWeekdayShort[d - 1],
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: true)
+                            .copyWith(
+                              color: selectedDay == d
+                                  ? cs.onPrimary
+                                  : cs.onSurfaceVariant,
+                            ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (glassOn) {
+      return LiquidGlass(
+        style: LiquidGlassStyle.regular(cs),
+        borderRadius: AppRadius.all(radius),
+        shadows: menuShadows(cs, 0.36),
+        child: inner,
+      );
+    }
+
+    return ClipRSuperellipse(
+      borderRadius: AppRadius.all(radius),
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          color: SurfaceLevel.floatingOf(
+            cs,
+          ).colorOf(cs).withValues(alpha: dark ? 0.88 : 0.92),
+          shape: RoundedSuperellipseBorder(
+            borderRadius: AppRadius.all(radius),
+            side: BorderSide(
+              color: (dark ? Colors.white : Colors.black).withValues(
+                alpha: dark ? 0.12 : 0.06,
+              ),
+              width: 0.8,
+            ),
+          ),
+          shadows: menuShadows(cs, 0.28),
+        ),
+        child: inner,
+      ),
+    );
+  }
+}
+
+/// Frameless Aurora Timetable Canvas:
+/// No outer card frame or flat horizontal top border—the ambient aurora glows
+/// directly behind hairline grid lines and suspended crystal course tiles.
+class _WeekGridCanvas extends StatelessWidget {
+  const _WeekGridCanvas({
     super.key,
     required this.controller,
     required this.timetable,
@@ -381,15 +707,14 @@ class _WeekGridCard extends StatelessWidget {
       return kDefaultNodes[i];
     });
 
-    final weekMonday = weekMondayFor(timetable, week);
     final now = controller.now;
     final todayWeekday = now.weekday;
     final nowMin = now.hour * 60 + now.minute;
     final highlightToday = currentWeek > 0 && week == currentWeek;
 
-    final hairLineColor = cs.onSurface.withValues(alpha: dark ? 0.075 : 0.055);
-    final breakLineColor = cs.primary.withValues(alpha: dark ? 0.25 : 0.18);
-    final breakBandColor = cs.primary.withValues(alpha: dark ? 0.05 : 0.03);
+    final hairLineColor = cs.onSurface.withValues(alpha: dark ? 0.08 : 0.06);
+    final breakLineColor = cs.primary.withValues(alpha: dark ? 0.26 : 0.18);
+    final breakBandColor = cs.primary.withValues(alpha: dark ? 0.055 : 0.032);
     final totalHeight = displayNodes * slotHeight;
 
     final double? currentTimeY = highlightToday
@@ -404,340 +729,225 @@ class _WeekGridCard extends StatelessWidget {
       showNonCurrentWeek: timetable.showNonCurrentWeek,
     );
 
-    return SectionCard(
-      padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
-      radius: 18,
-      child: Column(
-        children: [
-          Row(
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: axisWidth,
+          height: totalHeight,
+          child: Column(
             children: [
-              SizedBox(
-                width: axisWidth,
-                child: Text(
-                  weekMonday != null ? '${weekMonday.month}月' : '节',
-                  textAlign: TextAlign.center,
-                  style: AppTextStyle.caption2
-                      .of(context, emphasized: true)
-                      .copyWith(
-                        color: cs.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+              for (var i = 0; i < displayNodes; i++)
+                SizedBox(
+                  height: slotHeight,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '${nodes[i].node}',
+                        style: AppTextStyle.caption2
+                            .of(context, emphasized: true)
+                            .copyWith(
+                              color: cs.onSurface,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                       ),
-                ),
-              ),
-              Expanded(
-                child: Row(
-                  children: [
-                    for (var d = 0; d < dayCount; d++)
-                      Expanded(
-                        child: Builder(
-                          builder: (context) {
-                            final dayNum = d + 1;
-                            final isToday =
-                                highlightToday && dayNum == todayWeekday;
-                            final colDate = weekMonday?.add(Duration(days: d));
-                            return AnimatedContainer(
-                              duration: const Duration(milliseconds: 220),
-                              margin: const EdgeInsets.symmetric(
-                                horizontal: 2.5,
-                              ),
-                              padding: const EdgeInsets.symmetric(vertical: 5),
-                              decoration: ShapeDecoration(
-                                gradient: isToday
-                                    ? LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          cs.primary,
-                                          Color.lerp(
-                                            cs.primary,
-                                            cs.secondary,
-                                            0.35,
-                                          )!,
-                                        ],
-                                      )
-                                    : null,
-                                shape: RoundedSuperellipseBorder(
-                                  borderRadius: AppRadius.all(10),
+                      if (timetable.showTimeOnGrid) ...[
+                        Text(
+                          nodes[i].start,
+                          style: AppTextStyle.caption2
+                              .of(context)
+                              .copyWith(
+                                fontSize: 8.5,
+                                height: 1.15,
+                                color: cs.onSurfaceVariant.withValues(
+                                  alpha: 0.72,
                                 ),
-                              ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    kWeekdayShort[d],
-                                    maxLines: 1,
-                                    style: AppTextStyle.caption2
-                                        .of(context, emphasized: true)
-                                        .copyWith(
-                                          color: isToday
-                                              ? cs.onPrimary
-                                              : cs.onSurfaceVariant,
-                                        ),
-                                  ),
-                                  if (colDate != null)
-                                    Text(
-                                      colDate.day == 1
-                                          ? '${colDate.month}月'
-                                          : '${colDate.day}',
-                                      maxLines: 1,
-                                      style: AppTextStyle.caption2
-                                          .of(context, emphasized: isToday)
-                                          .copyWith(
-                                            fontSize: 10.0,
-                                            height: 1.2,
-                                            color: isToday
-                                                ? cs.onPrimary.withValues(
-                                                    alpha: 0.92,
-                                                  )
-                                                : cs.onSurfaceVariant
-                                                      .withValues(alpha: 0.65),
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                    ),
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
                                 ],
                               ),
-                            );
-                          },
                         ),
-                      ),
-                  ],
+                        Text(
+                          nodes[i].end,
+                          style: AppTextStyle.caption2
+                              .of(context)
+                              .copyWith(
+                                fontSize: 8.0,
+                                height: 1.1,
+                                color: cs.onSurfaceVariant.withValues(
+                                  alpha: 0.46,
+                                ),
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
             ],
           ),
-          const SizedBox(height: 8),
-          SizedBox(height: 0.6, child: ColoredBox(color: hairLineColor)),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: axisWidth,
-                height: totalHeight,
-                child: Column(
-                  children: [
-                    for (var i = 0; i < displayNodes; i++)
-                      SizedBox(
-                        height: slotHeight,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              '${nodes[i].node}',
-                              style: AppTextStyle.caption2
-                                  .of(context, emphasized: true)
-                                  .copyWith(
-                                    color: cs.onSurface,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
+        ),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final gridWidth = constraints.maxWidth;
+              final colWidth = gridWidth / dayCount;
+              return GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTapUp: (details) {
+                  final col = (details.localPosition.dx / colWidth)
+                      .floor()
+                      .clamp(0, dayCount - 1);
+                  final row = (details.localPosition.dy / slotHeight)
+                      .floor()
+                      .clamp(0, displayNodes - 1);
+                  HapticFeedback.selectionClick();
+                  showCourseEditorSheet(
+                    context,
+                    controller: controller,
+                    presetDay: col + 1,
+                    presetStartNode: row + 1,
+                  );
+                },
+                child: SizedBox(
+                  height: totalHeight,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      if (highlightToday && todayWeekday <= dayCount)
+                        Positioned(
+                          left: (todayWeekday - 1) * colWidth + 1,
+                          top: 0,
+                          width: math.max(0.0, colWidth - 2),
+                          height: totalHeight,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  cs.primary.withValues(
+                                    alpha: dark ? 0.10 : 0.065,
                                   ),
+                                  cs.primary.withValues(
+                                    alpha: dark ? 0.02 : 0.015,
+                                  ),
+                                ],
+                              ),
+                              shape: RoundedSuperellipseBorder(
+                                borderRadius: AppRadius.all(14),
+                              ),
                             ),
-                            if (timetable.showTimeOnGrid) ...[
-                              Text(
-                                nodes[i].start,
-                                style: AppTextStyle.caption2
-                                    .of(context)
-                                    .copyWith(
-                                      fontSize: 8.5,
-                                      height: 1.15,
-                                      color: cs.onSurfaceVariant.withValues(
-                                        alpha: 0.72,
-                                      ),
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                              ),
-                              Text(
-                                nodes[i].end,
-                                style: AppTextStyle.caption2
-                                    .of(context)
-                                    .copyWith(
-                                      fontSize: 8.0,
-                                      height: 1.1,
-                                      color: cs.onSurfaceVariant.withValues(
-                                        alpha: 0.46,
-                                      ),
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                              ),
-                            ],
-                          ],
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final gridWidth = constraints.maxWidth;
-                    final colWidth = gridWidth / dayCount;
-                    return GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTapUp: (details) {
-                        final col = (details.localPosition.dx / colWidth)
-                            .floor()
-                            .clamp(0, dayCount - 1);
-                        final row = (details.localPosition.dy / slotHeight)
-                            .floor()
-                            .clamp(0, displayNodes - 1);
-                        HapticFeedback.selectionClick();
-                        showCourseEditorSheet(
-                          context,
-                          controller: controller,
-                          presetDay: col + 1,
-                          presetStartNode: row + 1,
-                        );
-                      },
-                      child: SizedBox(
-                        height: totalHeight,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            if (highlightToday && todayWeekday <= dayCount)
-                              Positioned(
-                                left: (todayWeekday - 1) * colWidth,
-                                top: 0,
-                                width: colWidth,
-                                height: totalHeight,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        cs.primary.withValues(
-                                          alpha: dark ? 0.08 : 0.055,
-                                        ),
-                                        cs.primary.withValues(
-                                          alpha: dark ? 0.02 : 0.015,
-                                        ),
-                                      ],
-                                    ),
+                      for (var c = 1; c < dayCount; c++)
+                        Positioned(
+                          left: c * colWidth,
+                          top: 4,
+                          bottom: 4,
+                          width: 0.6,
+                          child: ColoredBox(color: hairLineColor),
+                        ),
+                      for (var r = 1; r < displayNodes; r++)
+                        if (r == 4 || r == 8)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: r * slotHeight - 1.5,
+                            height: 3,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: breakBandColor,
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: breakLineColor,
+                                    width: 0.85,
                                   ),
                                 ),
                               ),
-                            for (var c = 1; c < dayCount; c++)
-                              Positioned(
-                                left: c * colWidth,
-                                top: 0,
-                                bottom: 0,
-                                width: 0.6,
-                                child: ColoredBox(color: hairLineColor),
-                              ),
-                            for (var r = 1; r < displayNodes; r++)
-                              if (r == 4 || r == 8)
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  top: r * slotHeight - 1.5,
-                                  height: 3,
-                                  child: DecoratedBox(
+                            ),
+                          )
+                        else
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: r * slotHeight,
+                            height: 0.6,
+                            child: ColoredBox(color: hairLineColor),
+                          ),
+                      if (currentTimeY != null && todayWeekday <= dayCount)
+                        Positioned(
+                          left: (todayWeekday - 1) * colWidth - 3,
+                          top: currentTimeY - 4,
+                          width: colWidth + 3,
+                          height: 8,
+                          child: IgnorePointer(
+                            child: Row(
+                              children: [
+                                PulsingDot(
+                                  color: cs.error,
+                                  active: true,
+                                  size: 6.5,
+                                ),
+                                Expanded(
+                                  child: Container(
+                                    height: 1.8,
                                     decoration: BoxDecoration(
-                                      color: breakBandColor,
-                                      border: Border(
-                                        bottom: BorderSide(
-                                          color: breakLineColor,
-                                          width: 0.85,
-                                        ),
+                                      gradient: LinearGradient(
+                                        colors: [
+                                          cs.error.withValues(alpha: 0.85),
+                                          cs.error.withValues(alpha: 0.25),
+                                        ],
                                       ),
+                                      borderRadius: BorderRadius.circular(2),
                                     ),
                                   ),
-                                )
-                              else
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  top: r * slotHeight,
-                                  height: 0.6,
-                                  child: ColoredBox(color: hairLineColor),
                                 ),
-                            // Live current-time indicator line rendered BEHIND course cards
-                            // so it never strikes through course titles
-                            if (currentTimeY != null &&
-                                todayWeekday <= dayCount)
-                              Positioned(
-                                left: (todayWeekday - 1) * colWidth - 3,
-                                top: currentTimeY - 4,
-                                width: colWidth + 3,
-                                height: 8,
-                                child: IgnorePointer(
-                                  child: Row(
-                                    children: [
-                                      PulsingDot(
-                                        color: cs.error,
-                                        active: true,
-                                        size: 6.5,
-                                      ),
-                                      Expanded(
-                                        child: Container(
-                                          height: 1.8,
-                                          decoration: BoxDecoration(
-                                            gradient: LinearGradient(
-                                              colors: [
-                                                cs.error.withValues(alpha: 0.85),
-                                                cs.error.withValues(alpha: 0.25),
-                                              ],
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              2,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            for (final cluster in clusters)
-                              () {
-                                final item = cluster.primary;
-                                final range = resolveCourseTimeRange(
-                                  item,
-                                  nodes,
-                                );
-                                final sM = parseHhMmToMin(range.start);
-                                final eM = parseHhMmToMin(range.end);
-                                final isLive =
-                                    cluster.isActiveWeek &&
-                                    highlightToday &&
-                                    item.day == todayWeekday &&
-                                    sM >= 0 &&
-                                    eM > sM &&
-                                    nowMin >= sM &&
-                                    nowMin <= eM;
-                                return _CrystalCourseTile(
-                                  controller: controller,
-                                  cluster: cluster,
-                                  viewingWeek: week,
-                                  isLiveNow: isLive,
-                                  colWidth: colWidth,
-                                  slotHeight: slotHeight,
-                                  displayNodes: displayNodes,
-                                );
-                              }(),
-                            if (clusters.isEmpty)
-                              const Center(
-                                child: PillBadge(
-                                  label: '本周无课',
-                                ),
-                              ),
-                          ],
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      for (final cluster in clusters)
+                        () {
+                          final item = cluster.primary;
+                          final range = resolveCourseTimeRange(item, nodes);
+                          final sM = parseHhMmToMin(range.start);
+                          final eM = parseHhMmToMin(range.end);
+                          final isLive =
+                              cluster.isActiveWeek &&
+                              highlightToday &&
+                              item.day == todayWeekday &&
+                              sM >= 0 &&
+                              eM > sM &&
+                              nowMin >= sM &&
+                              nowMin <= eM;
+                          return _CrystalCourseTile(
+                            controller: controller,
+                            cluster: cluster,
+                            viewingWeek: week,
+                            isLiveNow: isLive,
+                            colWidth: colWidth,
+                            slotHeight: slotHeight,
+                            displayNodes: displayNodes,
+                          );
+                        }(),
+                      if (clusters.isEmpty)
+                        const Center(
+                          child: PillBadge(label: '本周无课'),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              );
+            },
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -851,15 +1061,21 @@ class _CrystalCourseTileState extends State<_CrystalCourseTile>
 
     final topFill = isActiveWeek
         ? (dark
-            ? accent.withValues(alpha: 0.30)
-            : Color.alphaBlend(accent.withValues(alpha: 0.22), cs.surface))
-        : cs.onSurface.withValues(alpha: dark ? 0.06 : 0.04);
+            ? accent.withValues(alpha: 0.34)
+            : Color.alphaBlend(
+                accent.withValues(alpha: 0.25),
+                cs.surface.withValues(alpha: 0.86),
+              ))
+        : cs.onSurface.withValues(alpha: dark ? 0.075 : 0.05);
 
     final bottomFill = isActiveWeek
         ? (dark
-            ? accent.withValues(alpha: 0.14)
-            : Color.alphaBlend(accent.withValues(alpha: 0.11), cs.surface))
-        : cs.onSurface.withValues(alpha: dark ? 0.035 : 0.025);
+            ? accent.withValues(alpha: 0.17)
+            : Color.alphaBlend(
+                accent.withValues(alpha: 0.13),
+                cs.surface.withValues(alpha: 0.80),
+              ))
+        : cs.onSurface.withValues(alpha: dark ? 0.04 : 0.03);
 
     final titleColor = isActiveWeek
         ? (dark
@@ -1115,14 +1331,12 @@ class _WeekListView extends StatelessWidget {
     required this.timetable,
     required this.week,
     required this.selectedDay,
-    required this.onSelectDay,
   });
 
   final ScheduleController controller;
   final Timetable timetable;
   final int week;
   final int selectedDay;
-  final ValueChanged<int> onSelectDay;
 
   @override
   Widget build(BuildContext context) {
@@ -1136,138 +1350,91 @@ class _WeekListView extends StatelessWidget {
         return dc != 0 ? dc : a.startNode.compareTo(b.startNode);
       });
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SectionCard(
-          padding: const EdgeInsets.all(10),
-          radius: 20,
-          child: Row(
-            children: [
-              for (var d = 0; d <= 7; d++)
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(right: d < 7 ? 4 : 0),
-                    child: GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        onSelectDay(d);
-                      },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        height: 32,
-                        decoration: ShapeDecoration(
-                          color: selectedDay == d
-                              ? cs.primary
-                              : context.raisedSurfaceLevel.colorOf(cs),
-                          shape: AppShape.full,
-                        ),
-                        child: Center(
-                          child: Text(
-                            d == 0 ? '全' : kWeekdayShort[d - 1],
-                            style: AppTextStyle.caption1
-                                .of(context, emphasized: true)
-                                .copyWith(
-                                  color: selectedDay == d
-                                      ? cs.onPrimary
-                                      : cs.onSurfaceVariant,
-                                ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
+    if (active.isEmpty) {
+      return SectionCard(
+        padding: const EdgeInsets.symmetric(vertical: 34),
+        child: Center(
+          child: Text(
+            '暂无课程',
+            style: AppTextStyle.footnote
+                .of(context)
+                .copyWith(color: cs.onSurfaceVariant),
           ),
         ),
-        const SizedBox(height: 10),
-        if (active.isEmpty)
-          SectionCard(
-            padding: const EdgeInsets.symmetric(vertical: 34),
-            child: Center(
-              child: Text(
-                '暂无课程',
-                style: AppTextStyle.footnote
-                    .of(context)
-                    .copyWith(color: cs.onSurfaceVariant),
-              ),
-            ),
-          )
-        else
-          GroupedSection(
-            children: [
-              for (final item in active)
-                Builder(
-                  builder: (context) {
-                    final range = resolveCourseTimeRange(item, timetable.nodes);
-                    final accent = item.accentColor;
-                    return PressSurface(
-                      fill: Colors.transparent,
-                      shape: const RoundedRectangleBorder(),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 13,
+      );
+    }
+
+    return GroupedSection(
+      children: [
+        for (final item in active)
+          Builder(
+            builder: (context) {
+              final range = resolveCourseTimeRange(item, timetable.nodes);
+              final accent = item.accentColor;
+              return PressSurface(
+                fill: Colors.transparent,
+                shape: const RoundedRectangleBorder(),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 13,
+                ),
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  showCourseDetailSheet(
+                    context,
+                    controller: controller,
+                    item: item,
+                    viewingWeek: week,
+                  );
+                },
+                child: Row(
+                  children: [
+                    Container(
+                      width: 4.5,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(4),
                       ),
-                      onPressed: () {
-                        HapticFeedback.selectionClick();
-                        showCourseDetailSheet(
-                          context,
-                          controller: controller,
-                          item: item,
-                          viewingWeek: week,
-                        );
-                      },
-                      child: Row(
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Container(
-                            width: 4.5,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: accent,
-                              borderRadius: BorderRadius.circular(4),
-                            ),
+                          Text(
+                            item.name,
+                            style: AppTextStyle.subheadline
+                                .of(context, emphasized: true)
+                                .copyWith(color: cs.onSurface),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  item.name,
-                                  style: AppTextStyle.subheadline
-                                      .of(context, emphasized: true)
-                                      .copyWith(color: cs.onSurface),
+                          const SizedBox(height: 2),
+                          Text(
+                            [
+                              '周${kWeekdayShort[(item.day - 1).clamp(0, 6)]}',
+                              '${range.start}–${range.end}',
+                              if (item.room.isNotEmpty) item.room,
+                              if (item.teacher.isNotEmpty) item.teacher,
+                            ].join(' · '),
+                            style: AppTextStyle.caption1
+                                .of(context)
+                                .copyWith(
+                                  color: cs.onSurfaceVariant,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  [
-                                    '周${kWeekdayShort[(item.day - 1).clamp(0, 6)]}',
-                                    '${range.start}–${range.end}',
-                                    if (item.room.isNotEmpty) item.room,
-                                    if (item.teacher.isNotEmpty) item.teacher,
-                                  ].join(' · '),
-                                  style: AppTextStyle.caption1
-                                      .of(context)
-                                      .copyWith(
-                                        color: cs.onSurfaceVariant,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          PillBadge(
-                            label: '${item.startNode}-${item.endNode}节',
                           ),
                         ],
                       ),
-                    );
-                  },
+                    ),
+                    PillBadge(
+                      label: '${item.startNode}-${item.endNode}节',
+                    ),
+                  ],
                 ),
-            ],
+              );
+            },
           ),
       ],
     );
