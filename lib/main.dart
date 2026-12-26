@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/glass/theme_controller.dart';
 import 'core/state/schedule_controller.dart';
+import 'core/update/ota_controller.dart';
 import 'l10n/app_ui_localizations.dart';
 import 'shell/home_shell.dart';
 
@@ -32,15 +33,20 @@ class _OpenWakeUpAppState extends State<OpenWakeUpApp> {
   late final ScheduleController _scheduleController = ScheduleController(
     prefs: widget.prefs,
   );
+  late final OtaController _otaController = OtaController(
+    prefs: widget.prefs,
+  );
 
   @override
   void initState() {
     super.initState();
     _themeController.attachFrameMetrics();
+    _otaController.initialize();
   }
 
   @override
   void dispose() {
+    _otaController.dispose();
     _scheduleController.dispose();
     _themeController.dispose();
     super.dispose();
@@ -78,6 +84,7 @@ class _OpenWakeUpAppState extends State<OpenWakeUpApp> {
           home: HomeShell(
             scheduleController: _scheduleController,
             themeController: _themeController,
+            otaController: _otaController,
           ),
         );
       },

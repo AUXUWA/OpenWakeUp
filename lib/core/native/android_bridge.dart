@@ -6,6 +6,28 @@ import 'package:flutter/services.dart';
 import '../models/schedule_models.dart';
 
 @immutable
+class AppVersionInfo {
+  const AppVersionInfo({
+    required this.versionName,
+    required this.versionCode,
+  });
+
+  final String versionName;
+  final int versionCode;
+
+  static const fallback = AppVersionInfo(versionName: '1.0.2', versionCode: 3);
+
+  factory AppVersionInfo.fromMap(Map<Object?, Object?> map) => AppVersionInfo(
+    versionName: (map['versionName'] as String?)?.trim().isNotEmpty == true
+        ? (map['versionName'] as String).trim()
+        : fallback.versionName,
+    versionCode: (map['versionCode'] as num?)?.toInt() ?? fallback.versionCode,
+  );
+}
+
+enum ApkInstallResult { launched, permissionRequired, failed }
+
+@immutable
 class NativeSyncStatus {
   const NativeSyncStatus({
     required this.notificationsGranted,
@@ -132,6 +154,55 @@ class AndroidBridge {
       return await _channel.invokeMethod<bool>('requestPinWidget', {
             'kind': kind,
           }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<AppVersionInfo> getAppVersion() async {
+    if (!isSupported) return AppVersionInfo.fallback;
+    try {
+      final res = await _channel.invokeMapMethod<Object?, Object?>(
+        'getAppVersion',
+      );
+      return res == null
+          ? AppVersionInfo.fallback
+          : AppVersionInfo.fromMap(res);
+    } catch (_) {
+      return AppVersionInfo.fallback;
+    }
+  }
+
+  Future<String?> getOtaCacheDir() async {
+    if (!isSupported) return null;
+    try {
+      return await _channel.invokeMethod<String>('getOtaCacheDir');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ApkInstallResult> installApk(String filePath) async {
+    if (!isSupported) return ApkInstallResult.failed;
+    try {
+      final res = await _channel.invokeMethod<String>('installApk', {
+        'path': filePath,
+      });
+      return switch (res) {
+        'launched' => ApkInstallResult.launched,
+        'permission_required' => ApkInstallResult.permissionRequired,
+        _ => ApkInstallResult.failed,
+      };
+    } catch (_) {
+      return ApkInstallResult.failed;
+    }
+  }
+
+  Future<bool> openUrl(String url) async {
+    if (!isSupported) return false;
+    try {
+      return await _channel.invokeMethod<bool>('openUrl', {'url': url}) ??
           false;
     } catch (_) {
       return false;

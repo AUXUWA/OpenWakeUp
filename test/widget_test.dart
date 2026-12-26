@@ -3,6 +3,7 @@ import 'package:openwakeup/core/glass/optical_glass_frame_gate.dart';
 import 'package:openwakeup/core/glass/theme_controller.dart';
 import 'package:openwakeup/core/models/schedule_models.dart';
 import 'package:openwakeup/core/parsers/schedule_codec.dart';
+import 'package:openwakeup/core/update/ota_controller.dart';
 import 'package:openwakeup/main.dart';
 import 'package:openwakeup/views/timetable_view.dart';
 
@@ -151,6 +152,44 @@ void main() {
       expect(gate.isDowngraded, isTrue);
       gate.reset();
       expect(gate.isDowngraded, isFalse);
+    });
+
+    test('OTA semver comparison and APK asset selection work accurately', () {
+      expect(compareSemVer('v1.0.3', '1.0.2+3'), greaterThan(0));
+      expect(compareSemVer('v1.1.0', '1.0.9'), greaterThan(0));
+      expect(compareSemVer('1.0.2', 'v1.0.2'), equals(0));
+      expect(compareSemVer('v1.0.2-beta.1', '1.0.2'), lessThan(0));
+      expect(compareSemVer('v2.0.0', '1.9.9'), greaterThan(0));
+
+      final parsed = OtaRelease.fromGitHubJson({
+        'tag_name': 'v1.1.0',
+        'name': 'OpenWakeUp v1.1.0',
+        'body': 'Added OTA updates',
+        'html_url': 'https://github.com/AUXUWA/OpenWakeUp/releases/tag/v1.1.0',
+        'assets': [
+          {
+            'name': 'checksums.txt',
+            'browser_download_url': 'https://example.com/checksums.txt',
+            'size': 256,
+          },
+          {
+            'name': 'app-debug.apk',
+            'browser_download_url': 'https://example.com/app-debug.apk',
+            'size': 1024,
+          },
+          {
+            'name': 'OpenWakeUp-v1.1.0+4.apk',
+            'browser_download_url': 'https://example.com/OpenWakeUp-v1.1.0+4.apk',
+            'size': 50436369,
+          },
+        ],
+      });
+
+      expect(parsed, isNotNull);
+      expect(parsed!.version, '1.1.0');
+      expect(parsed.hasApk, isTrue);
+      expect(parsed.apkName, 'OpenWakeUp-v1.1.0+4.apk');
+      expect(formatBytesCompact(parsed.apkSizeBytes), '48.1 MB');
     });
   });
 

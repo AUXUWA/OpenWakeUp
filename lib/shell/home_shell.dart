@@ -7,6 +7,7 @@ import '../core/glass/theme_controller.dart';
 import '../core/icons/app_glyphs.dart';
 import '../core/models/schedule_models.dart';
 import '../core/state/schedule_controller.dart';
+import '../core/update/ota_controller.dart';
 import '../views/settings_view.dart';
 import '../views/timetable_view.dart';
 import '../views/today_view.dart';
@@ -19,10 +20,12 @@ class HomeShell extends StatefulWidget {
     super.key,
     required this.scheduleController,
     required this.themeController,
+    required this.otaController,
   });
 
   final ScheduleController scheduleController;
   final ThemeController themeController;
+  final OtaController otaController;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -75,7 +78,7 @@ class _HomeShellState extends State<HomeShell> {
     final dockInset = NavigationDock.insetOf(context);
 
     return ListenableBuilder(
-      listenable: Listenable.merge([ctrl, theme]),
+      listenable: Listenable.merge([ctrl, theme, widget.otaController]),
       builder: (context, _) {
         final cs = context.colorScheme;
         final isDark = cs.brightness == Brightness.dark;
@@ -141,7 +144,11 @@ class _HomeShellState extends State<HomeShell> {
                     onOpenTimetable: () => _switchTab(0),
                   ),
                   WidgetsNotifyView(controller: ctrl),
-                  SettingsView(controller: ctrl, theme: theme),
+                  SettingsView(
+                    controller: ctrl,
+                    theme: theme,
+                    ota: widget.otaController,
+                  ),
                 ],
               ),
               // Soft bottom veil under NavigationDock
