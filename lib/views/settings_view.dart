@@ -7,10 +7,8 @@ import '../core/glass/theme_controller.dart';
 import '../core/icons/app_glyphs.dart';
 import '../core/models/schedule_models.dart';
 import '../core/state/schedule_controller.dart';
-import '../core/update/ota_controller.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/course_sheets.dart';
-import '../widgets/update_sheet.dart';
 
 /// Bespoke OpenWakeUp Optical Liquid Glass Studio & Timetable Preferences.
 class SettingsView extends StatefulWidget {
@@ -18,12 +16,10 @@ class SettingsView extends StatefulWidget {
     super.key,
     required this.controller,
     required this.theme,
-    required this.ota,
   });
 
   final ScheduleController controller;
   final ThemeController theme;
-  final OtaController ota;
 
   @override
   State<SettingsView> createState() => _SettingsViewState();
@@ -105,14 +101,13 @@ class _SettingsViewState extends State<SettingsView> {
         // 1. Optical Liquid Glass Studio
         AnimatedEntrance(
           child: SectionCard(
-            padding: const EdgeInsets.all(16),
             glowColor: cs.primary,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 SectionHeader(
                   title: '液态玻璃',
-                  glyph: AppGlyphs.settings,
+                  glyph: AppGlyphs.studioGlass,
                   trailing:
                       (theme.frameGateDowngraded ||
                           theme.frameGateSteppedStandard)
@@ -357,97 +352,6 @@ class _SettingsViewState extends State<SettingsView> {
                   ),
                 ],
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // 4. Version & GitHub Releases OTA
-        _VersionUpdateCard(
-          ota: widget.ota,
-          onNotify: (msg, level) => ctrl.notify(msg, level: level),
-        ),
-      ],
-    );
-  }
-}
-
-class _VersionUpdateCard extends StatelessWidget {
-  const _VersionUpdateCard({
-    required this.ota,
-    required this.onNotify,
-  });
-
-  final OtaController ota;
-  final void Function(String msg, BannerLevel level) onNotify;
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = context.colorScheme;
-    final version = ota.currentVersion.versionName;
-    final hasUpdate = ota.hasUpdate;
-    final checking = ota.stage == OtaStage.checking;
-    final downloading = ota.stage == OtaStage.downloading;
-
-    Future<void> handleAction() async {
-      HapticFeedback.selectionClick();
-      if (hasUpdate || downloading || ota.stage == OtaStage.readyToInstall) {
-        showUpdateSheet(context, ota: ota, onNotify: onNotify);
-        return;
-      }
-      final found = await ota.checkForUpdate(silent: false);
-      if (!context.mounted) return;
-      if (found) {
-        showUpdateSheet(context, ota: ota, onNotify: onNotify);
-      } else if (ota.stage == OtaStage.error && ota.errorMessage != null) {
-        onNotify(ota.errorMessage!, BannerLevel.warning);
-      } else {
-        onNotify('已是最新版本', BannerLevel.success);
-      }
-    }
-
-    return GroupedSection(
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          child: Row(
-            children: [
-              Text(
-                'OpenWakeUp',
-                style: AppTextStyle.subheadline
-                    .of(context, emphasized: true)
-                    .copyWith(color: cs.onSurface),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'v$version',
-                style: AppTextStyle.caption1
-                    .of(context)
-                    .copyWith(
-                      color: cs.onSurfaceVariant,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-              ),
-              const Spacer(),
-              if (downloading)
-                SmallActionButton(
-                  label: '${(ota.downloadProgress * 100).round()}%',
-                  primary: true,
-                  onPressed: handleAction,
-                )
-              else if (hasUpdate)
-                SmallActionButton(
-                  label: 'v${ota.latestRelease!.version}',
-                  glyph: AppGlyphs.sparkle,
-                  primary: true,
-                  onPressed: handleAction,
-                )
-              else
-                SmallActionButton(
-                  label: checking ? '检查中' : '检查更新',
-                  glyph: AppGlyphs.refresh,
-                  onPressed: checking ? null : handleAction,
-                ),
             ],
           ),
         ),

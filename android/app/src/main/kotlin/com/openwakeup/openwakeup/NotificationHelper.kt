@@ -36,10 +36,10 @@ object NotificationHelper {
 
         val briefChannel = NotificationChannel(
             CHANNEL_BRIEF,
-            "每日课程早报",
+            "每日课程简报",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "每天定时汇总今日或明日课程数量与首节教室"
+            description = "每天早/晚汇总今日或明日课程数量与首节教室"
         }
 
         val ongoingChannel = NotificationChannel(
@@ -106,7 +106,8 @@ object NotificationHelper {
         ensureChannels(context)
 
         val now = Calendar.getInstance()
-        val isEvening = reminder.dailyBriefHour >= 18
+        val isEvening = reminder.dailyBriefMode == "evening" ||
+            (reminder.dailyBriefMode.isBlank() && reminder.dailyBriefHour >= 18)
         val targetDate = (now.clone() as Calendar).apply {
             if (isEvening) add(Calendar.DAY_OF_YEAR, 1)
         }

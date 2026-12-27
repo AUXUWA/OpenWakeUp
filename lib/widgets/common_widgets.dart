@@ -162,66 +162,71 @@ class SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
     final accent = glyphColor ?? cs.primary;
-    return Row(
-      children: [
-        if (glyph != null) ...[
-          Container(
-            width: 32,
-            height: 32,
-            decoration: ShapeDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  accent.withValues(alpha: 0.22),
-                  accent.withValues(alpha: 0.10),
-                ],
-              ),
-              shape: RoundedSuperellipseBorder(
-                borderRadius: AppRadius.all(11),
-                side: BorderSide(
-                  color: accent.withValues(alpha: 0.18),
-                  width: 0.7,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 32),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (glyph != null) ...[
+            Container(
+              width: 32,
+              height: 32,
+              decoration: ShapeDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    accent.withValues(alpha: 0.22),
+                    accent.withValues(alpha: 0.10),
+                  ],
+                ),
+                shape: RoundedSuperellipseBorder(
+                  borderRadius: AppRadius.all(11),
+                  side: BorderSide(
+                    color: accent.withValues(alpha: 0.18),
+                    width: 0.7,
+                  ),
                 ),
               ),
-            ),
-            child: Center(
-              child: GlyphIcon(glyph!, size: 17, color: accent),
-            ),
-          ),
-          const SizedBox(width: 10),
-        ],
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: AppTextStyle.callout
-                    .of(context, emphasized: true)
-                    .copyWith(color: cs.onSurface),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              child: Center(
+                child: GlyphIcon(glyph!, size: 17, color: accent),
               ),
-              if (subtitle != null && subtitle!.isNotEmpty) ...[
-                const SizedBox(height: 1),
+            ),
+            const SizedBox(width: 10),
+          ],
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  subtitle!,
-                  style: AppTextStyle.caption2
-                      .of(context)
-                      .copyWith(color: cs.onSurfaceVariant),
+                  title,
+                  style: AppTextStyle.callout
+                      .of(context, emphasized: true)
+                      .copyWith(color: cs.onSurface),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (subtitle != null && subtitle!.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle!,
+                    style: AppTextStyle.caption2
+                        .of(context)
+                        .copyWith(color: cs.onSurfaceVariant),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-        if (trailing != null) ...[
-          const SizedBox(width: 8),
-          trailing!,
+          if (trailing != null) ...[
+            const SizedBox(width: 8),
+            trailing!,
+          ],
         ],
-      ],
+      ),
     );
   }
 }

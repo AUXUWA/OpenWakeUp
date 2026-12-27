@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:prism_ui/icons/icons.dart';
 import 'package:prism_ui/prism_ui.dart';
 
 import '../core/icons/app_glyphs.dart';
@@ -50,7 +51,7 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
               children: [
                 const SectionHeader(
                   title: '桌面小组件',
-                  glyph: AppGlyphs.widgetGrid,
+                  glyph: AppGlyphs.studioWidgets,
                 ),
                 const SizedBox(height: 12),
                 SegmentedControl<int>(
@@ -246,54 +247,9 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
 
         GroupedSection(
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _SwitchRow(
-                  title: '每日早报',
-                  value: reminder.dailyBriefEnabled,
-                  onChanged: (v) => controller.updateReminder(
-                    (c) => c.copyWith(dailyBriefEnabled: v),
-                  ),
-                ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 220),
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.topCenter,
-                  child: reminder.dailyBriefEnabled
-                      ? Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
-                          child: Row(
-                            children: [
-                              for (final slot in [
-                                (7, 0, '07:00'),
-                                (7, 30, '07:30'),
-                                (8, 0, '08:00'),
-                                (21, 30, '21:30'),
-                              ]) ...[
-                                Expanded(
-                                  child: ChoiceTile(
-                                    label: slot.$3,
-                                    compact: true,
-                                    selected:
-                                        reminder.dailyBriefHour == slot.$1 &&
-                                        reminder.dailyBriefMinute == slot.$2,
-                                    onPressed: () => controller.updateReminder(
-                                      (c) => c.copyWith(
-                                        dailyBriefHour: slot.$1,
-                                        dailyBriefMinute: slot.$2,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                if (slot.$1 != 21) const SizedBox(width: 6),
-                              ],
-                            ],
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
+            _DailyBriefSection(
+              reminder: reminder,
+              onUpdate: controller.updateReminder,
             ),
             _SwitchRow(
               title: '常驻通知栏',
@@ -305,6 +261,299 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
           ],
         ),
       ],
+    );
+  }
+}
+
+class _DailyBriefSection extends StatelessWidget {
+  const _DailyBriefSection({
+    required this.reminder,
+    required this.onUpdate,
+  });
+
+  final ReminderSettings reminder;
+  final void Function(ReminderSettings Function(ReminderSettings cur)) onUpdate;
+
+  static const int _morningMin = 5 * 60; // 05:00
+  static const int _morningMax = 12 * 60; // 12:00
+  static const int _eveningMin = 18 * 60; // 18:00
+  static const int _eveningMax = 23 * 60 + 45; // 23:45
+
+  void _stepTime(bool isEvening, int deltaMinutes) {
+    final curMin = isEvening
+        ? reminder.eveningBriefHour * 60 + reminder.eveningBriefMinute
+        : reminder.morningBriefHour * 60 + reminder.morningBriefMinute;
+    final minBound = isEvening ? _eveningMin : _morningMin;
+    final maxBound = isEvening ? _eveningMax : _morningMax;
+    final next = (curMin + deltaMinutes).clamp(minBound, maxBound);
+    final h = next ~/ 60;
+    final m = next % 60;
+    onUpdate(
+      (c) => isEvening
+          ? c.copyWith(eveningBriefHour: h, eveningBriefMinute: m)
+          : c.copyWith(morningBriefHour: h, morningBriefMinute: m),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final mode = reminder.dailyBriefMode;
+    final isMorning = mode == DailyBriefMode.morning;
+    final isEvening = mode == DailyBriefMode.evening;
+    final curTotalMin = isEvening
+        ? reminder.eveningBriefHour * 60 + reminder.eveningBriefMinute
+        : reminder.morningBriefHour * 60 + reminder.morningBriefMinute;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 11, 14, 10),
+          child: Row(
+            children: [
+              Text(
+                '每日简报',
+                style: AppTextStyle.subheadline
+                    .of(context, emphasized: true)
+                    .copyWith(color: cs.onSurface),
+              ),
+              const Spacer(),
+              SizedBox(
+                width: 150,
+                child: _MiniPillSegment<DailyBriefMode>(
+                  value: mode,
+                  segments: const [
+                    (DailyBriefMode.morning, '早'),
+                    (DailyBriefMode.evening, '晚'),
+                    (DailyBriefMode.off, '关闭'),
+                  ],
+                  onChanged: (next) =>
+                      onUpdate((c) => c.copyWith(dailyBriefMode: next)),
+                ),
+              ),
+            ],
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 230),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: mode == DailyBriefMode.off
+              ? const SizedBox.shrink()
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (isMorning) ...[
+                        _MiniPillSegment<bool>(
+                          value: reminder.dailyBriefFollowFirstClass,
+                          segments: const [
+                            (false, '固定时间'),
+                            (true, '随首节课'),
+                          ],
+                          onChanged: (follow) => onUpdate(
+                            (c) => c.copyWith(
+                              dailyBriefFollowFirstClass: follow,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (isMorning && reminder.dailyBriefFollowFirstClass)
+                        Row(
+                          children: [
+                            for (final m in [30, 45, 60, 90]) ...[
+                              Expanded(
+                                child: ChoiceTile(
+                                  label: '$m分',
+                                  compact: true,
+                                  selected:
+                                      reminder.dailyBriefBeforeFirstMinutes ==
+                                      m,
+                                  onPressed: () => onUpdate(
+                                    (c) => c.copyWith(
+                                      dailyBriefBeforeFirstMinutes: m,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (m != 90) const SizedBox(width: 6),
+                            ],
+                          ],
+                        )
+                      else ...[
+                        Row(
+                          children: [
+                            for (final slot in (isEvening
+                                ? const [
+                                    (20, 30, '20:30'),
+                                    (21, 30, '21:30'),
+                                    (22, 0, '22:00'),
+                                  ]
+                                : const [
+                                    (7, 0, '07:00'),
+                                    (7, 30, '07:30'),
+                                    (8, 0, '08:00'),
+                                  ])) ...[
+                              Expanded(
+                                child: ChoiceTile(
+                                  label: slot.$3,
+                                  compact: true,
+                                  selected:
+                                      (isEvening
+                                          ? reminder.eveningBriefHour
+                                          : reminder.morningBriefHour) ==
+                                      slot.$1 &&
+                                      (isEvening
+                                          ? reminder.eveningBriefMinute
+                                          : reminder.morningBriefMinute) ==
+                                      slot.$2,
+                                  onPressed: () => onUpdate(
+                                    (c) => isEvening
+                                        ? c.copyWith(
+                                            eveningBriefHour: slot.$1,
+                                            eveningBriefMinute: slot.$2,
+                                          )
+                                        : c.copyWith(
+                                            morningBriefHour: slot.$1,
+                                            morningBriefMinute: slot.$2,
+                                          ),
+                                  ),
+                                ),
+                              ),
+                              if (slot.$3 != (isEvening ? '22:00' : '08:00'))
+                                const SizedBox(width: 6),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            SmallActionButton(
+                              glyph: Glyphs.chevronBack,
+                              onPressed:
+                                  curTotalMin >
+                                      (isEvening ? _eveningMin : _morningMin)
+                                  ? () => _stepTime(isEvening, -15)
+                                  : null,
+                            ),
+                            SizedBox(
+                              width: 84,
+                              child: Text(
+                                reminder.dailyBriefTimeText,
+                                textAlign: TextAlign.center,
+                                style: AppTextStyle.subheadline
+                                    .of(context, emphasized: true)
+                                    .copyWith(
+                                      color: cs.onSurface,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                              ),
+                            ),
+                            SmallActionButton(
+                              glyph: Glyphs.chevronForward,
+                              onPressed:
+                                  curTotalMin <
+                                      (isEvening ? _eveningMax : _morningMax)
+                                  ? () => _stepTime(isEvening, 15)
+                                  : null,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MiniPillSegment<T> extends StatelessWidget {
+  const _MiniPillSegment({
+    required this.value,
+    required this.segments,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<(T, String)> segments;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = context.colorScheme;
+    final count = segments.length;
+    final index = segments.indexWhere((s) => s.$1 == value);
+
+    return Container(
+      height: 32,
+      padding: const EdgeInsets.all(2.5),
+      decoration: ShapeDecoration(
+        color: context.raisedSurfaceLevel.colorOf(cs),
+        shape: AppShape.full,
+      ),
+      child: Stack(
+        children: [
+          if (index >= 0)
+            AnimatedAlign(
+              duration: const Duration(milliseconds: 210),
+              curve: Curves.easeOutCubic,
+              alignment: AlignmentDirectional(
+                count == 1 ? 0 : index * 2 / (count - 1) - 1,
+                0,
+              ),
+              child: FractionallySizedBox(
+                widthFactor: 1 / count,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: cs.primary,
+                    shape: AppShape.full,
+                  ),
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              for (final (option, text) in segments)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (option == value) return;
+                      HapticFeedback.selectionClick();
+                      onChanged(option);
+                    },
+                    child: Center(
+                      child: AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 170),
+                        style: AppTextStyle.caption1
+                            .of(context, emphasized: option == value)
+                            .copyWith(
+                              color: option == value
+                                  ? cs.onPrimary
+                                  : cs.onSurfaceVariant,
+                            ),
+                        child: Text(
+                          text,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

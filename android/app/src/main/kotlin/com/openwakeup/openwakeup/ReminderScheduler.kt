@@ -122,24 +122,55 @@ object ReminderScheduler {
             }
         }
 
-        // 3. Schedule daily morning/evening brief
-        if (timetable != null && reminder.dailyBriefEnabled) {
-            val briefCal = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, reminder.dailyBriefHour)
-                set(Calendar.MINUTE, reminder.dailyBriefMinute)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-                if (timeInMillis <= System.currentTimeMillis() + 5_000L) {
-                    add(Calendar.DAY_OF_YEAR, 1)
+        // 3. Schedule daily morning/evening brief (fixed time or synced to first class)
+        if (timetable != null && reminder.dailyBriefEnabled && reminder.dailyBriefMode != "off") {
+            val nowMillis = System.currentTimeMillis()
+            var targetMillis: Long? = null
+
+            if (reminder.dailyBriefMode == "morning" && reminder.dailyBriefFollowFirst) {
+                val baseCal = Calendar.getInstance()
+                for (dayOffset in 0 until 14) {
+                    val dateCal = (baseCal.clone() as Calendar).apply {
+                        add(Calendar.DAY_OF_YEAR, dayOffset)
+                    }
+                    val courses = ScheduleStoreNative.coursesForDate(timetable, dateCal)
+                    val first = courses.firstOrNull() ?: continue
+                    val triggerCal = (dateCal.clone() as Calendar).apply {
+                        set(Calendar.HOUR_OF_DAY, first.startMin / 60)
+                        set(Calendar.MINUTE, first.startMin % 60)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        add(Calendar.MINUTE, -reminder.dailyBriefBeforeFirstMinutes)
+                    }
+                    if (triggerCal.timeInMillis > nowMillis + 5_000L) {
+                        targetMillis = triggerCal.timeInMillis
+                        break
+                    }
                 }
+            } else {
+                val briefCal = Calendar.getInstance().apply {
+                    set(Calendar.HOUR_OF_DAY, reminder.dailyBriefHour)
+                    set(Calendar.MINUTE, reminder.dailyBriefMinute)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                    if (timeInMillis <= nowMillis + 5_000L) {
+                        add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                }
+                targetMillis = briefCal.timeInMillis
             }
-            val briefPi = PendingIntent.getBroadcast(
-                context,
-                DAILY_BRIEF_REQ_CODE,
-                Intent(context, ReminderReceiver::class.java).apply { action = ACTION_DAILY_BRIEF },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            scheduleAlarm(am, context, briefCal.timeInMillis, briefPi)
+
+            if (targetMillis != null) {
+                val briefPi = PendingIntent.getBroadcast(
+                    context,
+                    DAILY_BRIEF_REQ_CODE,
+                    Intent(context, ReminderReceiver::class.java).apply {
+                        action = ACTION_DAILY_BRIEF
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                scheduleAlarm(am, context, targetMillis, briefPi)
+            }
         }
 
         // 4. Schedule midnight refresh so home screen widgets flip cleanly at 00:01

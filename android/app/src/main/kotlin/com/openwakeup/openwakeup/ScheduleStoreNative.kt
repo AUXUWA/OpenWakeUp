@@ -41,8 +41,11 @@ data class NativeReminderSettings(
     val enabled: Boolean = true,
     val leadMinutes: Int = 15,
     val dailyBriefEnabled: Boolean = true,
+    val dailyBriefMode: String = "morning", // off | morning | evening
     val dailyBriefHour: Int = 7,
     val dailyBriefMinute: Int = 30,
+    val dailyBriefFollowFirst: Boolean = false,
+    val dailyBriefBeforeFirstMinutes: Int = 45,
     val ongoingNotificationEnabled: Boolean = false
 )
 
@@ -193,12 +196,27 @@ object ScheduleStoreNative {
             .getString(KEY_REMINDER, null) ?: return NativeReminderSettings()
         return try {
             val obj = JSONObject(raw)
+            val legacyEnabled = obj.optBoolean("daily_brief_enabled", true)
+            val briefHour = obj.optInt("daily_brief_hour", 7).coerceIn(0, 23)
+            val briefMinute = obj.optInt("daily_brief_minute", 30).coerceIn(0, 59)
+            val rawMode = obj.optString("daily_brief_mode", "")
+            val resolvedMode = when (rawMode) {
+                "off", "morning", "evening" -> rawMode
+                else -> when {
+                    !legacyEnabled -> "off"
+                    briefHour >= 18 -> "evening"
+                    else -> "morning"
+                }
+            }
             NativeReminderSettings(
                 enabled = obj.optBoolean("enabled", true),
                 leadMinutes = obj.optInt("lead_minutes", 15).coerceIn(1, 120),
-                dailyBriefEnabled = obj.optBoolean("daily_brief_enabled", true),
-                dailyBriefHour = obj.optInt("daily_brief_hour", 7).coerceIn(0, 23),
-                dailyBriefMinute = obj.optInt("daily_brief_minute", 30).coerceIn(0, 59),
+                dailyBriefEnabled = resolvedMode != "off",
+                dailyBriefMode = resolvedMode,
+                dailyBriefHour = briefHour,
+                dailyBriefMinute = briefMinute,
+                dailyBriefFollowFirst = obj.optBoolean("daily_brief_follow_first", false),
+                dailyBriefBeforeFirstMinutes = obj.optInt("daily_brief_before_first_minutes", 45).coerceIn(10, 180),
                 ongoingNotificationEnabled = obj.optBoolean("ongoing_notification_enabled", false)
             )
         } catch (_: Exception) {

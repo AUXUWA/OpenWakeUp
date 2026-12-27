@@ -449,6 +449,14 @@ class OtaController extends ChangeNotifier {
     await _bridge.openUrl(url);
   }
 
+  Future<void> openRepository() async {
+    await _bridge.openUrl('https://github.com/$repo');
+  }
+
+  Future<void> openLicensePage() async {
+    await _bridge.openUrl('https://github.com/$repo/blob/main/LICENSE');
+  }
+
   @override
   void dispose() {
     cancelDownload();

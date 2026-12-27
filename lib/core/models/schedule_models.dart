@@ -333,59 +333,144 @@ class Timetable {
   };
 }
 
+enum DailyBriefMode { off, morning, evening }
+
 @immutable
 class ReminderSettings {
   const ReminderSettings({
     this.enabled = true,
     this.leadMinutes = 15,
-    this.dailyBriefEnabled = true,
-    this.dailyBriefHour = 7,
-    this.dailyBriefMinute = 30,
+    this.dailyBriefMode = DailyBriefMode.morning,
+    this.morningBriefHour = 7,
+    this.morningBriefMinute = 30,
+    this.eveningBriefHour = 21,
+    this.eveningBriefMinute = 30,
+    this.dailyBriefFollowFirstClass = false,
+    this.dailyBriefBeforeFirstMinutes = 45,
     this.ongoingNotificationEnabled = false,
   });
 
   final bool enabled;
   final int leadMinutes; // 5, 10, 15, 20, 30
-  final bool dailyBriefEnabled;
-  final int dailyBriefHour;
-  final int dailyBriefMinute;
+  final DailyBriefMode dailyBriefMode;
+  final int morningBriefHour;
+  final int morningBriefMinute;
+  final int eveningBriefHour;
+  final int eveningBriefMinute;
+  final bool dailyBriefFollowFirstClass;
+  final int dailyBriefBeforeFirstMinutes; // 30, 45, 60, 90
   final bool ongoingNotificationEnabled;
 
-  String get dailyBriefTimeText =>
-      '${dailyBriefHour.toString().padLeft(2, '0')}:${dailyBriefMinute.toString().padLeft(2, '0')}';
+  bool get dailyBriefEnabled => dailyBriefMode != DailyBriefMode.off;
+
+  int get dailyBriefHour => dailyBriefMode == DailyBriefMode.evening
+      ? eveningBriefHour
+      : morningBriefHour;
+
+  int get dailyBriefMinute => dailyBriefMode == DailyBriefMode.evening
+      ? eveningBriefMinute
+      : morningBriefMinute;
+
+  String get morningBriefTimeText =>
+      '${morningBriefHour.toString().padLeft(2, '0')}:${morningBriefMinute.toString().padLeft(2, '0')}';
+
+  String get eveningBriefTimeText =>
+      '${eveningBriefHour.toString().padLeft(2, '0')}:${eveningBriefMinute.toString().padLeft(2, '0')}';
+
+  String get dailyBriefTimeText => dailyBriefMode == DailyBriefMode.evening
+      ? eveningBriefTimeText
+      : morningBriefTimeText;
 
   ReminderSettings copyWith({
     bool? enabled,
     int? leadMinutes,
-    bool? dailyBriefEnabled,
-    int? dailyBriefHour,
-    int? dailyBriefMinute,
+    DailyBriefMode? dailyBriefMode,
+    int? morningBriefHour,
+    int? morningBriefMinute,
+    int? eveningBriefHour,
+    int? eveningBriefMinute,
+    bool? dailyBriefFollowFirstClass,
+    int? dailyBriefBeforeFirstMinutes,
     bool? ongoingNotificationEnabled,
   }) => ReminderSettings(
     enabled: enabled ?? this.enabled,
     leadMinutes: leadMinutes ?? this.leadMinutes,
-    dailyBriefEnabled: dailyBriefEnabled ?? this.dailyBriefEnabled,
-    dailyBriefHour: dailyBriefHour ?? this.dailyBriefHour,
-    dailyBriefMinute: dailyBriefMinute ?? this.dailyBriefMinute,
+    dailyBriefMode: dailyBriefMode ?? this.dailyBriefMode,
+    morningBriefHour: morningBriefHour ?? this.morningBriefHour,
+    morningBriefMinute: morningBriefMinute ?? this.morningBriefMinute,
+    eveningBriefHour: eveningBriefHour ?? this.eveningBriefHour,
+    eveningBriefMinute: eveningBriefMinute ?? this.eveningBriefMinute,
+    dailyBriefFollowFirstClass:
+        dailyBriefFollowFirstClass ?? this.dailyBriefFollowFirstClass,
+    dailyBriefBeforeFirstMinutes:
+        dailyBriefBeforeFirstMinutes ?? this.dailyBriefBeforeFirstMinutes,
     ongoingNotificationEnabled:
         ongoingNotificationEnabled ?? this.ongoingNotificationEnabled,
   );
 
-  factory ReminderSettings.fromJson(Map<String, dynamic> j) => ReminderSettings(
-    enabled: j['enabled'] != false,
-    leadMinutes: ((j['lead_minutes'] as num?)?.toInt() ?? 15).clamp(1, 120),
-    dailyBriefEnabled: j['daily_brief_enabled'] != false,
-    dailyBriefHour: ((j['daily_brief_hour'] as num?)?.toInt() ?? 7).clamp(0, 23),
-    dailyBriefMinute: ((j['daily_brief_minute'] as num?)?.toInt() ?? 30).clamp(0, 59),
-    ongoingNotificationEnabled: j['ongoing_notification_enabled'] == true,
-  );
+  factory ReminderSettings.fromJson(Map<String, dynamic> j) {
+    final legacyEnabled = j['daily_brief_enabled'] != false;
+    final legacyHour = ((j['daily_brief_hour'] as num?)?.toInt() ?? 7).clamp(
+      0,
+      23,
+    );
+    final legacyMinute = ((j['daily_brief_minute'] as num?)?.toInt() ?? 30)
+        .clamp(0, 59);
+
+    final rawMode = (j['daily_brief_mode'] ?? '').toString();
+    final mode = switch (rawMode) {
+      'off' => DailyBriefMode.off,
+      'morning' => DailyBriefMode.morning,
+      'evening' => DailyBriefMode.evening,
+      _ => !legacyEnabled
+          ? DailyBriefMode.off
+          : legacyHour >= 18
+          ? DailyBriefMode.evening
+          : DailyBriefMode.morning,
+    };
+
+    final mHour = ((j['morning_brief_hour'] as num?)?.toInt() ??
+            (legacyHour < 18 ? legacyHour : 7))
+        .clamp(5, 12);
+    final mMin = ((j['morning_brief_minute'] as num?)?.toInt() ??
+            (legacyHour < 18 ? legacyMinute : 30))
+        .clamp(0, 59);
+    final eHour = ((j['evening_brief_hour'] as num?)?.toInt() ??
+            (legacyHour >= 18 ? legacyHour : 21))
+        .clamp(18, 23);
+    final eMin = ((j['evening_brief_minute'] as num?)?.toInt() ??
+            (legacyHour >= 18 ? legacyMinute : 30))
+        .clamp(0, 59);
+
+    return ReminderSettings(
+      enabled: j['enabled'] != false,
+      leadMinutes: ((j['lead_minutes'] as num?)?.toInt() ?? 15).clamp(1, 120),
+      dailyBriefMode: mode,
+      morningBriefHour: mHour,
+      morningBriefMinute: mMin,
+      eveningBriefHour: eHour,
+      eveningBriefMinute: eMin,
+      dailyBriefFollowFirstClass: j['daily_brief_follow_first'] == true,
+      dailyBriefBeforeFirstMinutes:
+          ((j['daily_brief_before_first_minutes'] as num?)?.toInt() ?? 45)
+              .clamp(10, 180),
+      ongoingNotificationEnabled: j['ongoing_notification_enabled'] == true,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'enabled': enabled,
     'lead_minutes': leadMinutes,
     'daily_brief_enabled': dailyBriefEnabled,
+    'daily_brief_mode': dailyBriefMode.name,
     'daily_brief_hour': dailyBriefHour,
     'daily_brief_minute': dailyBriefMinute,
+    'morning_brief_hour': morningBriefHour,
+    'morning_brief_minute': morningBriefMinute,
+    'evening_brief_hour': eveningBriefHour,
+    'evening_brief_minute': eveningBriefMinute,
+    'daily_brief_follow_first': dailyBriefFollowFirstClass,
+    'daily_brief_before_first_minutes': dailyBriefBeforeFirstMinutes,
     'ongoing_notification_enabled': ongoingNotificationEnabled,
   };
 }

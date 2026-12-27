@@ -14,6 +14,7 @@ import '../views/today_view.dart';
 import '../views/widgets_notify_view.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/course_sheets.dart';
+import '../widgets/update_sheet.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({
@@ -116,6 +117,12 @@ class _HomeShellState extends State<HomeShell> {
               onSelectWeek: (w) => setState(() => _viewWeek = w),
             ),
             onAddCourse: () => showCourseEditorSheet(context, controller: ctrl),
+            hasUpdate: widget.otaController.hasUpdate,
+            onOpenAbout: () => showAboutSheet(
+              context,
+              ota: widget.otaController,
+              onNotify: (msg, level) => ctrl.notify(msg, level: level),
+            ),
           ),
           footInset: dockInset,
           foot: NavigationDock(
@@ -144,11 +151,7 @@ class _HomeShellState extends State<HomeShell> {
                     onOpenTimetable: () => _switchTab(0),
                   ),
                   WidgetsNotifyView(controller: ctrl),
-                  SettingsView(
-                    controller: ctrl,
-                    theme: theme,
-                    ota: widget.otaController,
-                  ),
+                  SettingsView(controller: ctrl, theme: theme),
                 ],
               ),
               // Soft bottom veil under NavigationDock
@@ -237,6 +240,8 @@ class _OpenWakeUpTopBar extends StatelessWidget implements PreferredSizeWidget {
     required this.onOpenTimetables,
     required this.onOpenWeekPicker,
     required this.onAddCourse,
+    required this.hasUpdate,
+    required this.onOpenAbout,
   });
 
   final int tabIndex;
@@ -251,6 +256,8 @@ class _OpenWakeUpTopBar extends StatelessWidget implements PreferredSizeWidget {
   final VoidCallback onOpenTimetables;
   final VoidCallback onOpenWeekPicker;
   final VoidCallback onAddCourse;
+  final bool hasUpdate;
+  final VoidCallback onOpenAbout;
 
   @override
   Size get preferredSize => const Size.fromHeight(56);
@@ -429,6 +436,29 @@ class _OpenWakeUpTopBar extends StatelessWidget implements PreferredSizeWidget {
         ),
       ],
       _ => [
+        IconButton(
+          tooltip: '关于',
+          onPressed: () {
+            HapticFeedback.selectionClick();
+            onOpenAbout();
+          },
+          icon: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              GlyphIcon(
+                AppGlyphs.info,
+                size: 18,
+                color: cs.onSurface,
+              ),
+              if (hasUpdate)
+                Positioned(
+                  right: -2,
+                  top: -2,
+                  child: PulsingDot(color: cs.primary, active: true, size: 6),
+                ),
+            ],
+          ),
+        ),
         IconButton(
           tooltip: isDark ? '浅色模式' : '深色模式',
           onPressed: () {

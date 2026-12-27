@@ -223,4 +223,23 @@ abstract final class AppGlyphs {
     GlyphCircle(9, 7, 2.6),
     GlyphCircle(15, 17, 2.6),
   ]);
+
+  /// Studio header icon for Home Widgets (matched weight with `studioGlass`).
+  static const studioWidgets = Glyph([
+    GlyphBox(3.6, 4.0, 20.4, 20.0, 3.4),
+    GlyphPath('M3.8 10.6H20.2M12.0 10.6V19.8', role: GlyphRole.detail),
+  ]);
+
+  /// Studio header icon for Optical Liquid Glass (matched weight with `studioWidgets`).
+  static const studioGlass = Glyph([
+    GlyphBox(3.6, 4.0, 20.4, 20.0, 3.4),
+    GlyphPath('M7.8 14.2L14.2 7.8M11.6 16.2L16.2 11.6', role: GlyphRole.detail),
+  ]);
+
+  /// Geometric info icon matching `sun`/`moon` stroke weight in the TopBar.
+  static const info = Glyph([
+    GlyphCircle(12, 12, 8.6),
+    GlyphCircle(12, 8.2, 1.05, role: GlyphRole.detail, solid: true),
+    GlyphPath('M12 11.2V16.2', role: GlyphRole.line),
+  ]);
 }

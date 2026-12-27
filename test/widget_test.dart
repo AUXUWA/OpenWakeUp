@@ -191,6 +191,35 @@ void main() {
       expect(parsed.apkName, 'OpenWakeUp-v1.1.0+4.apk');
       expect(formatBytesCompact(parsed.apkSizeBytes), '48.1 MB');
     });
+
+    test('ReminderSettings supports morning/evening/off and legacy JSON migration', () {
+      // Legacy evening payload migrates to evening mode seamlessly
+      final legacyEvening = ReminderSettings.fromJson({
+        'enabled': true,
+        'lead_minutes': 15,
+        'daily_brief_enabled': true,
+        'daily_brief_hour': 21,
+        'daily_brief_minute': 30,
+      });
+      expect(legacyEvening.dailyBriefMode, DailyBriefMode.evening);
+      expect(legacyEvening.dailyBriefTimeText, '21:30');
+      expect(legacyEvening.morningBriefTimeText, '07:30');
+
+      // New mode round-trip preserves independent morning/evening times & follow-first
+      final custom = legacyEvening.copyWith(
+        dailyBriefMode: DailyBriefMode.morning,
+        morningBriefHour: 6,
+        morningBriefMinute: 45,
+        dailyBriefFollowFirstClass: true,
+        dailyBriefBeforeFirstMinutes: 60,
+      );
+      final restored = ReminderSettings.fromJson(custom.toJson());
+      expect(restored.dailyBriefMode, DailyBriefMode.morning);
+      expect(restored.morningBriefTimeText, '06:45');
+      expect(restored.eveningBriefTimeText, '21:30');
+      expect(restored.dailyBriefFollowFirstClass, isTrue);
+      expect(restored.dailyBriefBeforeFirstMinutes, 60);
+    });
   });
 
   testWidgets('OpenWakeUp renders liquid glass timetable and switches tabs', (
@@ -238,6 +267,13 @@ void main() {
       await tester.tap(find.bySemanticsLabel('深空琉璃'));
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('深空琉璃'), findsOneWidget);
+
+      // Verify TopBar About button opens About sheet with repo, license, and OTA check
+      await tester.tap(find.byTooltip('关于'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('开源仓库'), findsOneWidget);
+      expect(find.text('GPL-3.0'), findsOneWidget);
+      expect(find.text('检查更新'), findsOneWidget);
     } finally {
       semantics.dispose();
     }
