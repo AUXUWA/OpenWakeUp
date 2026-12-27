@@ -36,6 +36,7 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.openwakeup.ACTION_REFRESH_WIDGETS" />
+                <action android:name="com.openwakeup.ACTION_WIDGET_PINNED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
@@ -50,6 +51,7 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.openwakeup.ACTION_REFRESH_WIDGETS" />
+                <action android:name="com.openwakeup.ACTION_WIDGET_PINNED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

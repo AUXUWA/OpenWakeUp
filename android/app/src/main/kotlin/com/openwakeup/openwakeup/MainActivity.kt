@@ -1,8 +1,10 @@
 package com.openwakeup.openwakeup
 
 import android.Manifest
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -19,6 +21,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.openwakeup.app/native"
         private const val REQ_POST_NOTIFICATIONS = 4012
+        private const val PREF_PERM = "openwakeup_perm_state"
+        private const val KEY_NOTIF_REQUESTED = "notif_perm_requested"
     }
 
     private var pendingPermResult: MethodChannel.Result? = null
@@ -59,10 +63,20 @@ class MainActivity : FlutterActivity() {
                         result.success(openUrl(url))
                     }
                     "requestNotificationPermission" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            if (NotificationHelper.hasNotificationPermission(this)) {
-                                result.success(true)
+                        if (NotificationHelper.hasNotificationPermission(this)) {
+                            result.success("granted")
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val prefs = getSharedPreferences(PREF_PERM, Context.MODE_PRIVATE)
+                            val askedBefore = prefs.getBoolean(KEY_NOTIF_REQUESTED, false)
+                            val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )
+                            if (askedBefore && !canAskAgain) {
+                                openNotificationSettings()
+                                result.success("settings_opened")
                             } else {
+                                prefs.edit().putBoolean(KEY_NOTIF_REQUESTED, true).apply()
                                 pendingPermResult = result
                                 ActivityCompat.requestPermissions(
                                     this,
@@ -71,14 +85,28 @@ class MainActivity : FlutterActivity() {
                                 )
                             }
                         } else {
-                            result.success(NotificationHelper.hasNotificationPermission(this))
+                            openNotificationSettings()
+                            result.success("settings_opened")
                         }
+                    }
+                    "openNotificationSettings" -> {
+                        openNotificationSettings()
+                        result.success(null)
                     }
                     "openExactAlarmSettings" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
-                                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-                            } catch (_: Exception) {}
+                                startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                        Uri.parse("package:$packageName")
+                                    )
+                                )
+                            } catch (_: Exception) {
+                                try {
+                                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                                } catch (_: Exception) {}
+                            }
                         }
                         result.success(null)
                     }
@@ -191,16 +219,58 @@ class MainActivity : FlutterActivity() {
         )
     }
 
-    private fun requestPinWidget(kind: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        val manager = AppWidgetManager.getInstance(this)
-        if (!manager.isRequestPinAppWidgetSupported) return false
-        val provider = if (kind == "week") {
-            ComponentName(this, WeekScheduleWidgetProvider::class.java)
-        } else {
-            ComponentName(this, TodayScheduleWidgetProvider::class.java)
+    private fun openNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (_: Exception) {}
         }
-        return manager.requestPinAppWidget(provider, null, null)
+    }
+
+    private fun requestPinWidget(kind: String): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "unsupported"
+        val manager = AppWidgetManager.getInstance(this)
+        if (!manager.isRequestPinAppWidgetSupported) return "unsupported"
+        val targetClass = if (kind == "week") {
+            WeekScheduleWidgetProvider::class.java
+        } else {
+            TodayScheduleWidgetProvider::class.java
+        }
+        val provider = ComponentName(this, targetClass)
+        val callbackIntent = Intent(this, targetClass).apply {
+            action = WidgetUpdater.ACTION_WIDGET_PINNED
+        }
+        val callbackFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+        val successCallback = PendingIntent.getBroadcast(
+            this,
+            if (kind == "week") 9202 else 9201,
+            callbackIntent,
+            callbackFlags
+        )
+        return try {
+            val ok = manager.requestPinAppWidget(provider, null, successCallback)
+            if (ok) "requested" else "unsupported"
+        } catch (_: Exception) {
+            "failed"
+        }
     }
 
     override fun onRequestPermissionsResult(
@@ -212,7 +282,7 @@ class MainActivity : FlutterActivity() {
         if (requestCode == REQ_POST_NOTIFICATIONS) {
             val granted = grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
-            pendingPermResult?.success(granted)
+            pendingPermResult?.success(if (granted) "granted" else "denied")
             pendingPermResult = null
         }
     }

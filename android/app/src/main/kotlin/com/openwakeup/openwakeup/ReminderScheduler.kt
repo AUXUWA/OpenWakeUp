@@ -11,6 +11,7 @@ object ReminderScheduler {
     const val ACTION_CLASS_REMINDER = "com.openwakeup.ACTION_CLASS_REMINDER"
     const val ACTION_DAILY_BRIEF = "com.openwakeup.ACTION_DAILY_BRIEF"
     const val ACTION_MIDNIGHT_REFRESH = "com.openwakeup.ACTION_MIDNIGHT_REFRESH"
+    const val ACTION_BOUNDARY_REFRESH = "com.openwakeup.ACTION_BOUNDARY_REFRESH"
 
     const val EXTRA_TITLE = "extra_title"
     const val EXTRA_BODY = "extra_body"
@@ -18,6 +19,7 @@ object ReminderScheduler {
 
     private const val DAILY_BRIEF_REQ_CODE = 50001
     private const val MIDNIGHT_REFRESH_REQ_CODE = 50002
+    private const val BOUNDARY_REFRESH_REQ_CODE = 50003
     private const val MAX_CLASS_ALARMS = 64
 
     fun canScheduleExactAlarms(context: Context): Boolean {
@@ -69,6 +71,20 @@ object ReminderScheduler {
         if (oldBriefPi != null) {
             am.cancel(oldBriefPi)
             oldBriefPi.cancel()
+        }
+
+        // Cancel previous boundary refresh
+        val oldBoundaryPi = PendingIntent.getBroadcast(
+            context,
+            BOUNDARY_REFRESH_REQ_CODE,
+            Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_BOUNDARY_REFRESH
+            },
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (oldBoundaryPi != null) {
+            am.cancel(oldBoundaryPi)
+            oldBoundaryPi.cancel()
         }
 
         val timetable = ScheduleStoreNative.loadTimetable(context)
@@ -173,7 +189,41 @@ object ReminderScheduler {
             }
         }
 
-        // 4. Schedule midnight refresh so home screen widgets flip cleanly at 00:01
+        // 4. Schedule next class start/end boundary refresh so ongoing bar & widgets stay live
+        if (timetable != null) {
+            val nowCal = Calendar.getInstance()
+            val nowMillis = nowCal.timeInMillis
+            val todayCourses = ScheduleStoreNative.coursesForDate(timetable, nowCal)
+            var nextBoundaryMillis: Long? = null
+            for (occ in todayCourses) {
+                for (targetMin in listOf(occ.startMin, occ.endMin + 1)) {
+                    val cal = (nowCal.clone() as Calendar).apply {
+                        set(Calendar.HOUR_OF_DAY, targetMin / 60)
+                        set(Calendar.MINUTE, targetMin % 60)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    if (cal.timeInMillis > nowMillis + 5_000L) {
+                        if (nextBoundaryMillis == null || cal.timeInMillis < nextBoundaryMillis) {
+                            nextBoundaryMillis = cal.timeInMillis
+                        }
+                    }
+                }
+            }
+            if (nextBoundaryMillis != null) {
+                val boundaryPi = PendingIntent.getBroadcast(
+                    context,
+                    BOUNDARY_REFRESH_REQ_CODE,
+                    Intent(context, ReminderReceiver::class.java).apply {
+                        action = ACTION_BOUNDARY_REFRESH
+                    },
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                scheduleAlarm(am, context, nextBoundaryMillis, boundaryPi)
+            }
+        }
+
+        // 5. Schedule midnight refresh so home screen widgets flip cleanly at 00:01
         val midnightCal = Calendar.getInstance().apply {
             add(Calendar.DAY_OF_YEAR, 1)
             set(Calendar.HOUR_OF_DAY, 0)

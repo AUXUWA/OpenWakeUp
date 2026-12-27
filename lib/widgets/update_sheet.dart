@@ -17,6 +17,7 @@ void showAboutSheet(
 }) {
   showSheet<void>(
     context: context,
+    props: const SheetProps(detents: [0.43, 0.65]),
     builder: (ctx) => ListenableBuilder(
       listenable: ota,
       builder: (ctx, _) {
@@ -58,9 +59,9 @@ void showAboutSheet(
               return SingleChildScrollView(
                 padding: EdgeInsets.fromLTRB(
                   16,
-                  barInset + 10,
+                  barInset + 6,
                   16,
-                  MediaQuery.viewInsetsOf(bodyCtx).bottom + 28,
+                  MediaQuery.viewInsetsOf(bodyCtx).bottom + 18,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -123,7 +124,7 @@ void showAboutSheet(
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  '液态玻璃开源课程表',
+                                  '一款开源课程表',
                                   style: AppTextStyle.footnote
                                       .of(bodyCtx)
                                       .copyWith(color: cs.onSurfaceVariant),
@@ -279,6 +280,7 @@ void showUpdateSheet(
 }) {
   showSheet<void>(
     context: context,
+    props: const SheetProps(detents: [0.55, 0.85]),
     builder: (ctx) => ListenableBuilder(
       listenable: ota,
       builder: (ctx, _) {
@@ -313,9 +315,9 @@ void showUpdateSheet(
               return SingleChildScrollView(
                 padding: EdgeInsets.fromLTRB(
                   16,
-                  barInset + 10,
+                  barInset + 6,
                   16,
-                  MediaQuery.viewInsetsOf(bodyCtx).bottom + 28,
+                  MediaQuery.viewInsetsOf(bodyCtx).bottom + 18,
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,

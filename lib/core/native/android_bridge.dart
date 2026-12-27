@@ -15,7 +15,7 @@ class AppVersionInfo {
   final String versionName;
   final int versionCode;
 
-  static const fallback = AppVersionInfo(versionName: '1.1.1', versionCode: 5);
+  static const fallback = AppVersionInfo(versionName: '1.1.2', versionCode: 6);
 
   factory AppVersionInfo.fromMap(Map<Object?, Object?> map) => AppVersionInfo(
     versionName: (map['versionName'] as String?)?.trim().isNotEmpty == true
@@ -26,6 +26,10 @@ class AppVersionInfo {
 }
 
 enum ApkInstallResult { launched, permissionRequired, failed }
+
+enum NotificationPermissionResult { granted, denied, settingsOpened }
+
+enum WidgetPinResult { requested, unsupported, failed }
 
 @immutable
 class NativeSyncStatus {
@@ -112,16 +116,29 @@ class AndroidBridge {
     }
   }
 
-  Future<bool> requestNotificationPermission() async {
-    if (!isSupported) return false;
+  Future<NotificationPermissionResult> requestNotificationPermission() async {
+    if (!isSupported) return NotificationPermissionResult.denied;
     try {
-      return await _channel.invokeMethod<bool>(
-            'requestNotificationPermission',
-          ) ??
-          false;
+      final res = await _channel.invokeMethod<Object?>(
+        'requestNotificationPermission',
+      );
+      if (res == true || res == 'granted') {
+        return NotificationPermissionResult.granted;
+      }
+      if (res == 'settings_opened') {
+        return NotificationPermissionResult.settingsOpened;
+      }
+      return NotificationPermissionResult.denied;
     } catch (_) {
-      return false;
+      return NotificationPermissionResult.denied;
     }
+  }
+
+  Future<void> openNotificationSettings() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod<void>('openNotificationSettings');
+    } catch (_) {}
   }
 
   Future<void> openExactAlarmSettings() async {
@@ -148,15 +165,19 @@ class AndroidBridge {
   }
 
   /// Requests Android 8+ launcher to pin either `'today'` or `'week'` widget.
-  Future<bool> requestPinWidget(String kind) async {
-    if (!isSupported) return false;
+  Future<WidgetPinResult> requestPinWidget(String kind) async {
+    if (!isSupported) return WidgetPinResult.unsupported;
     try {
-      return await _channel.invokeMethod<bool>('requestPinWidget', {
-            'kind': kind,
-          }) ??
-          false;
+      final res = await _channel.invokeMethod<Object?>('requestPinWidget', {
+        'kind': kind,
+      });
+      if (res == true || res == 'requested') {
+        return WidgetPinResult.requested;
+      }
+      if (res == 'failed') return WidgetPinResult.failed;
+      return WidgetPinResult.unsupported;
     } catch (_) {
-      return false;
+      return WidgetPinResult.failed;
     }
   }
 

@@ -20,6 +20,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 ReminderScheduler.rescheduleAll(context)
                 WidgetUpdater.refreshAll(context)
             }
+            ReminderScheduler.ACTION_BOUNDARY_REFRESH,
             ReminderScheduler.ACTION_MIDNIGHT_REFRESH -> {
                 ReminderScheduler.rescheduleAll(context)
                 WidgetUpdater.refreshAll(context)

@@ -32,7 +32,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _tabIndex = 0;
   late int _viewWeek;
   bool _timetableGridMode = true;
@@ -47,6 +47,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final cur = widget.scheduleController.currentWeek;
     _viewWeek = cur > 0 ? cur : 1;
     widget.scheduleController.onBanner = _showBanner;
@@ -54,7 +55,15 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.scheduleController.onAppResumed();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (widget.scheduleController.onBanner == _showBanner) {
       widget.scheduleController.onBanner = null;
     }

@@ -12,6 +12,7 @@ import java.util.Calendar
 
 object WidgetUpdater {
     const val ACTION_REFRESH_WIDGETS = "com.openwakeup.ACTION_REFRESH_WIDGETS"
+    const val ACTION_WIDGET_PINNED = "com.openwakeup.ACTION_WIDGET_PINNED"
 
     fun refreshAll(context: Context) {
         val manager = AppWidgetManager.getInstance(context)
@@ -45,7 +46,9 @@ class TodayScheduleWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == WidgetUpdater.ACTION_REFRESH_WIDGETS) {
+        if (intent.action == WidgetUpdater.ACTION_REFRESH_WIDGETS ||
+            intent.action == WidgetUpdater.ACTION_WIDGET_PINNED
+        ) {
             WidgetUpdater.refreshAll(context)
             NotificationHelper.updateOngoingNotification(context)
         }

@@ -35,6 +35,7 @@ class ScheduleController extends ChangeNotifier {
   NativeSyncStatus _nativeStatus = NativeSyncStatus.fallback;
   DateTime _now = DateTime.now();
   Timer? _clockTimer;
+  Timer? _syncDebounceTimer;
   BannerCallback? onBanner;
 
   List<Timetable> get timetables => List.unmodifiable(_timetables);
@@ -125,15 +126,23 @@ class ScheduleController extends ChangeNotifier {
     p.setString(_kWidgetKey, jsonEncode(_widgetSettings.toJson()));
   }
 
-  void _commit({bool sync = true}) {
+  void _commit({bool sync = true, bool debounceSync = false}) {
     _persist();
     notifyListeners();
-    if (sync) {
+    if (!sync) return;
+    if (debounceSync) {
+      _syncDebounceTimer?.cancel();
+      _syncDebounceTimer = Timer(const Duration(milliseconds: 220), () {
+        unawaited(syncNative());
+      });
+    } else {
+      _syncDebounceTimer?.cancel();
       unawaited(syncNative());
     }
   }
 
   Future<void> syncNative({bool showToast = false}) async {
+    _syncDebounceTimer?.cancel();
     final status = await _bridge.syncAll(
       timetable: activeTimetable,
       reminder: _reminder,
@@ -154,6 +163,20 @@ class ScheduleController extends ChangeNotifier {
   Future<void> refreshNativeStatus() async {
     _nativeStatus = await _bridge.getStatus();
     notifyListeners();
+  }
+
+  /// Called when the app returns to foreground (e.g. after pinning a widget
+  /// on launcher or granting notification / exact-alarm permission in Settings).
+  Future<void> onAppResumed() async {
+    if (!_bridge.isSupported) return;
+    final prev = _nativeStatus;
+    final next = await _bridge.getStatus();
+    _nativeStatus = next;
+    notifyListeners();
+    if ((!prev.notificationsGranted && next.notificationsGranted) ||
+        (!prev.canScheduleExactAlarms && next.canScheduleExactAlarms)) {
+      await syncNative();
+    }
   }
 
   // ---- Timetable Management ----
@@ -323,28 +346,51 @@ class ScheduleController extends ChangeNotifier {
   // ---- Reminder & Widget Settings ----
 
   void updateReminder(ReminderSettings Function(ReminderSettings cur) fn) {
-    _reminder = fn(_reminder);
-    _commit();
+    final prev = _reminder;
+    final next = fn(prev);
+    _reminder = next;
+    _commit(debounceSync: true);
+
+    final turnedOnNotificationFeature =
+        (!prev.enabled && next.enabled) ||
+        (!prev.dailyBriefEnabled && next.dailyBriefEnabled) ||
+        (!prev.ongoingNotificationEnabled && next.ongoingNotificationEnabled);
+    if (turnedOnNotificationFeature &&
+        _bridge.isSupported &&
+        !_nativeStatus.notificationsGranted) {
+      unawaited(requestNotificationPermission());
+    }
   }
 
   void updateWidgetSettings(WidgetSettings Function(WidgetSettings cur) fn) {
     _widgetSettings = fn(_widgetSettings);
-    _commit();
+    _commit(debounceSync: true);
   }
 
   Future<bool> requestNotificationPermission() async {
-    final granted = await _bridge.requestNotificationPermission();
+    final res = await _bridge.requestNotificationPermission();
+    if (res == NotificationPermissionResult.settingsOpened) {
+      notify('请在系统通知设置中开启权限', level: BannerLevel.info);
+      return false;
+    }
+    final granted = res == NotificationPermissionResult.granted;
     await syncNative();
     notify(
-      granted ? '通知权限已开启' : '未获得通知权限，请在系统设置开启',
+      granted ? '通知权限已开启' : '未获得通知权限，可在系统设置开启',
       level: granted ? BannerLevel.success : BannerLevel.warning,
     );
     return granted;
   }
 
+  Future<void> openNotificationSettings() => _bridge.openNotificationSettings();
+
   Future<void> openExactAlarmSettings() => _bridge.openExactAlarmSettings();
 
   Future<void> sendTestNotification() async {
+    if (_bridge.isSupported && !_nativeStatus.notificationsGranted) {
+      final granted = await requestNotificationPermission();
+      if (!granted) return;
+    }
     final todayList = coursesForDate(activeTimetable, _now, now: _now);
     final upcoming = todayList
         .where((c) => c.phase != CourseLivePhase.finished)
@@ -363,18 +409,36 @@ class ScheduleController extends ChangeNotifier {
   }
 
   Future<void> requestPinWidget(String kind) async {
-    final ok = await _bridge.requestPinWidget(kind);
-    notify(
-      ok
-          ? '已弹出系统添加小组件对话框'
-          : '当前桌面不支持一键添加，请长按桌面空白处添加 OpenWakeUp 小组件',
-      level: ok ? BannerLevel.success : BannerLevel.info,
-    );
+    // Ensure latest timetable and opacity settings are persisted natively first.
+    await syncNative();
+    final prevCount = kind == 'week'
+        ? _nativeStatus.weekWidgetCount
+        : _nativeStatus.todayWidgetCount;
+    final res = await _bridge.requestPinWidget(kind);
+    if (res == WidgetPinResult.requested) {
+      notify('请在系统弹窗确认添加', level: BannerLevel.info);
+      // Overlay pin dialogs may not pause the Activity, so re-check shortly.
+      Future<void>.delayed(const Duration(milliseconds: 1400), () async {
+        await refreshNativeStatus();
+        final nextCount = kind == 'week'
+            ? _nativeStatus.weekWidgetCount
+            : _nativeStatus.todayWidgetCount;
+        if (nextCount > prevCount) {
+          notify('小组件已添加到桌面', level: BannerLevel.success);
+        }
+      });
+    } else {
+      notify(
+        '当前桌面暂不支持一键添加，请长按桌面空白处选择 OpenWakeUp 小组件',
+        level: BannerLevel.info,
+      );
+    }
   }
 
   @override
   void dispose() {
     _clockTimer?.cancel();
+    _syncDebounceTimer?.cancel();
     super.dispose();
   }
 }

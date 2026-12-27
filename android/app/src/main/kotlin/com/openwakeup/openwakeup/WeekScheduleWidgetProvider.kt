@@ -21,7 +21,9 @@ class WeekScheduleWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == WidgetUpdater.ACTION_REFRESH_WIDGETS) {
+        if (intent.action == WidgetUpdater.ACTION_REFRESH_WIDGETS ||
+            intent.action == WidgetUpdater.ACTION_WIDGET_PINNED
+        ) {
             WidgetUpdater.refreshAll(context)
         }
     }
