@@ -206,36 +206,41 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
                       : const SizedBox.shrink(),
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  children: [
-                    if (!native.notificationsGranted) ...[
-                      Expanded(
-                        child: SmallActionButton(
-                          label: '开启通知权限',
-                          glyph: AppGlyphs.bell,
-                          primary: true,
-                          onPressed: controller.requestNotificationPermission,
-                        ),
+                _ReminderActionGrid(
+                  actions: [
+                    if (!native.notificationsGranted)
+                      SmallActionButton(
+                        label: '开启通知权限',
+                        glyph: AppGlyphs.bell,
+                        primary: true,
+                        onPressed: controller.requestNotificationPermission,
+                      )
+                    else if (!native.reminderChannelEnabled)
+                      SmallActionButton(
+                        label: '开启提醒通道',
+                        glyph: AppGlyphs.bell,
+                        primary: true,
+                        onPressed: controller.openNotificationSettings,
                       ),
-                      const SizedBox(width: 8),
-                    ],
                     if (controller.isAndroidBridgeSupported &&
-                        !native.canScheduleExactAlarms) ...[
-                      Expanded(
-                        child: SmallActionButton(
-                          label: '精准闹钟',
-                          glyph: AppGlyphs.clock,
-                          onPressed: controller.openExactAlarmSettings,
-                        ),
+                        !native.canScheduleExactAlarms)
+                      SmallActionButton(
+                        label: '精准闹钟',
+                        glyph: AppGlyphs.clock,
+                        onPressed: controller.openExactAlarmSettings,
                       ),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: SmallActionButton(
-                        label: '测试通知',
-                        glyph: AppGlyphs.send,
-                        onPressed: controller.sendTestNotification,
+                    if (controller.isAndroidBridgeSupported &&
+                        reminder.enabled &&
+                        !native.ignoringBatteryOptimizations)
+                      SmallActionButton(
+                        label: '后台保活',
+                        glyph: AppGlyphs.sparkle,
+                        onPressed: controller.requestIgnoreBatteryOptimizations,
                       ),
+                    SmallActionButton(
+                      label: '测试通知',
+                      glyph: AppGlyphs.send,
+                      onPressed: controller.sendTestNotification,
                     ),
                   ],
                 ),
@@ -888,6 +893,42 @@ class _WeekWidgetPreview extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ReminderActionGrid extends StatelessWidget {
+  const _ReminderActionGrid({required this.actions});
+
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    if (actions.isEmpty) return const SizedBox.shrink();
+    final rows = <List<Widget>>[];
+    for (var i = 0; i < actions.length; i += 2) {
+      rows.add(
+        actions.sublist(
+          i,
+          i + 2 > actions.length ? actions.length : i + 2,
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var r = 0; r < rows.length; r++) ...[
+          Row(
+            children: [
+              for (var c = 0; c < rows[r].length; c++) ...[
+                Expanded(child: rows[r][c]),
+                if (c != rows[r].length - 1) const SizedBox(width: 8),
+              ],
+            ],
+          ),
+          if (r != rows.length - 1) const SizedBox(height: 8),
+        ],
+      ],
     );
   }
 }

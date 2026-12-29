@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 data class NativeNode(val node: Int, val start: String, val end: String)
@@ -71,6 +72,7 @@ object ScheduleStoreNative {
     private const val KEY_WIDGET = "widget_json"
     private const val KEY_SCHEDULED_IDS = "scheduled_alarm_ids"
     private const val KEY_SCHEDULED_COUNT = "scheduled_alarm_count"
+    private const val KEY_SENT_REMINDERS = "sent_reminder_keys"
 
     val WEEKDAY_SHORT = arrayOf("一", "二", "三", "四", "五", "六", "日")
 
@@ -115,15 +117,47 @@ object ScheduleStoreNative {
             .putString(KEY_TIMETABLE, timetableJson)
             .putString(KEY_REMINDER, reminderJson)
             .putString(KEY_WIDGET, widgetJson)
-            .apply()
+            .commit()
     }
 
-    fun saveScheduledAlarmIds(context: Context, ids: Set<Int>) {
+    fun saveScheduledAlarmIds(context: Context, ids: Set<Int>, reminderCount: Int = ids.size) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_SCHEDULED_IDS, ids.joinToString(","))
-            .putInt(KEY_SCHEDULED_COUNT, ids.size)
-            .apply()
+            .putInt(KEY_SCHEDULED_COUNT, reminderCount)
+            .commit()
+    }
+
+    fun dateKey(cal: Calendar): Int {
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH) + 1
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        return y * 10000 + m * 100 + d
+    }
+
+    fun reminderDedupKey(dateKey: Int, courseId: Int, startMin: Int, leadMinutes: Int): String =
+        "${dateKey}_${courseId}_${startMin}_${leadMinutes}"
+
+    fun getSentReminderKeys(context: Context): Set<String> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SENT_REMINDERS, "") ?: ""
+        if (raw.isBlank()) return emptySet()
+        return raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun hasReminderBeenSent(context: Context, key: String): Boolean =
+        getSentReminderKeys(context).contains(key)
+
+    fun markReminderSent(context: Context, key: String, keepDateKeys: Set<Int>) {
+        val keepPrefixes = keepDateKeys.map { "${it}_" }
+        val updated = getSentReminderKeys(context)
+            .filter { existing -> keepPrefixes.any { prefix -> existing.startsWith(prefix) } }
+            .toMutableSet()
+        updated.add(key)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SENT_REMINDERS, updated.joinToString(","))
+            .commit()
     }
 
     fun getScheduledAlarmIds(context: Context): List<Int> {
@@ -258,19 +292,25 @@ object ScheduleStoreNative {
         val m = parts[1].toIntOrNull() ?: return 0
         val d = parts[2].toIntOrNull() ?: return 0
 
-        val startCal = Calendar.getInstance().apply {
+        val utc = TimeZone.getTimeZone("UTC")
+        val startCal = Calendar.getInstance(utc).apply {
+            clear()
             set(y, m - 1, d, 0, 0, 0)
-            set(Calendar.MILLISECOND, 0)
         }
         // Align to Monday of start week
         val startIso = isoWeekday(startCal)
         startCal.add(Calendar.DAY_OF_YEAR, -(startIso - 1))
 
-        val refCal = (target.clone() as Calendar).apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+        val refCal = Calendar.getInstance(utc).apply {
+            clear()
+            set(
+                target.get(Calendar.YEAR),
+                target.get(Calendar.MONTH),
+                target.get(Calendar.DAY_OF_MONTH),
+                0,
+                0,
+                0
+            )
         }
         val diffMillis = refCal.timeInMillis - startCal.timeInMillis
         if (diffMillis < 0) return 0
@@ -316,7 +356,9 @@ object ScheduleStoreNative {
             .map { course ->
                 val (st, et) = resolveTimeRange(course, timetable.nodes)
                 val sMin = parseHhMmToMin(st).let { if (it >= 0) it else 8 * 60 }
-                val eMin = parseHhMmToMin(et).let { if (it > sMin) it else sMin + 90 }
+                val eMin = parseHhMmToMin(et).let {
+                    if (it > sMin) it else (sMin + 90).coerceAtMost(23 * 60 + 59)
+                }
                 NativeResolvedCourse(course, st, et, sMin, eMin)
             }
     }

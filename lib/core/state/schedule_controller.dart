@@ -34,6 +34,7 @@ class ScheduleController extends ChangeNotifier {
   WidgetSettings _widgetSettings = const WidgetSettings();
   NativeSyncStatus _nativeStatus = NativeSyncStatus.fallback;
   DateTime _now = DateTime.now();
+  DateTime? _lastNativeSyncAt;
   Timer? _clockTimer;
   Timer? _syncDebounceTimer;
   BannerCallback? onBanner;
@@ -143,6 +144,7 @@ class ScheduleController extends ChangeNotifier {
 
   Future<void> syncNative({bool showToast = false}) async {
     _syncDebounceTimer?.cancel();
+    _lastNativeSyncAt = DateTime.now();
     final status = await _bridge.syncAll(
       timetable: activeTimetable,
       reminder: _reminder,
@@ -166,15 +168,31 @@ class ScheduleController extends ChangeNotifier {
   }
 
   /// Called when the app returns to foreground (e.g. after pinning a widget
-  /// on launcher or granting notification / exact-alarm permission in Settings).
+  /// on launcher or granting notification / exact-alarm / battery permission).
   Future<void> onAppResumed() async {
-    if (!_bridge.isSupported) return;
+    final now = DateTime.now();
+    final clockChanged =
+        now.minute != _now.minute || now.day != _now.day || now.hour != _now.hour;
+    _now = now;
+    if (!_bridge.isSupported) {
+      if (clockChanged) notifyListeners();
+      return;
+    }
     final prev = _nativeStatus;
     final next = await _bridge.getStatus();
     _nativeStatus = next;
     notifyListeners();
-    if ((!prev.notificationsGranted && next.notificationsGranted) ||
-        (!prev.canScheduleExactAlarms && next.canScheduleExactAlarms)) {
+
+    final permissionImproved =
+        (!prev.notificationsGranted && next.notificationsGranted) ||
+        (!prev.reminderChannelEnabled && next.reminderChannelEnabled) ||
+        (!prev.canScheduleExactAlarms && next.canScheduleExactAlarms) ||
+        (!prev.ignoringBatteryOptimizations &&
+            next.ignoringBatteryOptimizations);
+    final staleSync =
+        _lastNativeSyncAt == null ||
+        now.difference(_lastNativeSyncAt!) >= const Duration(minutes: 1);
+    if (permissionImproved || staleSync || clockChanged) {
       await syncNative();
     }
   }
@@ -385,6 +403,9 @@ class ScheduleController extends ChangeNotifier {
   Future<void> openNotificationSettings() => _bridge.openNotificationSettings();
 
   Future<void> openExactAlarmSettings() => _bridge.openExactAlarmSettings();
+
+  Future<void> requestIgnoreBatteryOptimizations() =>
+      _bridge.requestIgnoreBatteryOptimizations();
 
   Future<void> sendTestNotification() async {
     if (_bridge.isSupported && !_nativeStatus.notificationsGranted) {

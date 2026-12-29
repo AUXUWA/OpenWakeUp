@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.FileProvider
@@ -108,6 +109,10 @@ class MainActivity : FlutterActivity() {
                                 } catch (_: Exception) {}
                             }
                         }
+                        result.success(null)
+                    }
+                    "requestIgnoreBatteryOptimizations" -> {
+                        requestIgnoreBatteryOptimizations()
                         result.success(null)
                     }
                     "sendTestNotification" -> {
@@ -211,12 +216,37 @@ class MainActivity : FlutterActivity() {
             manager.isRequestPinAppWidgetSupported
         return mapOf(
             "notificationsGranted" to NotificationHelper.hasNotificationPermission(this),
+            "reminderChannelEnabled" to NotificationHelper.isReminderChannelEnabled(this),
             "canScheduleExactAlarms" to ReminderScheduler.canScheduleExactAlarms(this),
+            "ignoringBatteryOptimizations" to isIgnoringBatteryOptimizations(),
             "scheduledCount" to (scheduledOverride ?: ScheduleStoreNative.getScheduledCount(this)),
             "todayWidgetCount" to todayCount,
             "weekWidgetCount" to weekCount,
             "pinWidgetSupported" to pinSupported
         )
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        if (isIgnoringBatteryOptimizations()) return
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {}
+        }
     }
 
     private fun openNotificationSettings() {

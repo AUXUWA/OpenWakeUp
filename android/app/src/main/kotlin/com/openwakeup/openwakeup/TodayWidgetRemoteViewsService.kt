@@ -19,6 +19,8 @@ private class TodayWidgetRemoteViewsFactory(
     private var courses: List<NativeResolvedCourse> = emptyList()
     private var showingTomorrow: Boolean = false
     private var showRoom: Boolean = true
+    private var targetDayKey: Long = 0L
+    private var snapshotNowMin: Int = 0
 
     override fun onCreate() {
         loadData()
@@ -29,11 +31,18 @@ private class TodayWidgetRemoteViewsFactory(
     }
 
     private fun loadData() {
+        val now = Calendar.getInstance()
+        snapshotNowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val timetable = ScheduleStoreNative.loadTimetable(context)
         val widgetCfg = ScheduleStoreNative.loadWidgetSettings(context)
         showRoom = widgetCfg.showRoom
-        val (targetDate, isTomorrow) = TodayScheduleWidgetProvider.resolveTargetDate(timetable, widgetCfg)
+        val (targetDate, isTomorrow) = TodayScheduleWidgetProvider.resolveTargetDate(
+            timetable,
+            widgetCfg,
+            now
+        )
         showingTomorrow = isTomorrow
+        targetDayKey = ScheduleStoreNative.dateKey(targetDate).toLong()
         courses = if (timetable != null) {
             ScheduleStoreNative.coursesForDate(timetable, targetDate)
         } else emptyList()
@@ -46,38 +55,29 @@ private class TodayWidgetRemoteViewsFactory(
     override fun getCount(): Int = courses.size
 
     override fun getViewAt(position: Int): RemoteViews {
-        val views = RemoteViews(context.packageName, R.layout.widget_today_item)
-        if (position !in courses.indices) return views
-
-        val occ = courses[position]
-        val course = occ.course
-        val now = Calendar.getInstance()
-        val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        val isOngoing = !showingTomorrow && nowMin in occ.startMin..occ.endMin
-
-        views.setInt(
-            R.id.item_color_bar,
-            "setColorFilter",
-            ScheduleStoreNative.colorForCourse(course.colorIdx)
-        )
-        views.setTextViewText(R.id.item_course_name, course.name)
-
-        val metaParts = mutableListOf("${occ.startTime}–${occ.endTime}")
-        if (showRoom && course.room.isNotBlank()) {
-            metaParts.add("@${course.room}")
+        if (position !in courses.indices) {
+            return RemoteViews(context.packageName, R.layout.widget_today_item)
         }
-        views.setTextViewText(R.id.item_course_meta, metaParts.joinToString("  "))
-        views.setTextViewText(
-            R.id.item_course_badge,
-            if (isOngoing) "上课中" else "${course.startNode}-${course.endNode}节"
+        return TodayScheduleWidgetProvider.buildCourseRowRemoteViews(
+            context = context,
+            occ = courses[position],
+            showingTomorrow = showingTomorrow,
+            showRoom = showRoom,
+            nowMin = snapshotNowMin
         )
-
-        views.setOnClickFillInIntent(R.id.item_root, Intent())
-        return views
     }
 
     override fun getLoadingView(): RemoteViews? = null
     override fun getViewTypeCount(): Int = 1
-    override fun getItemId(position: Int): Long = courses.getOrNull(position)?.course?.id?.toLong() ?: position.toLong()
+
+    override fun getItemId(position: Int): Long {
+        val occ = courses.getOrNull(position) ?: return position.toLong()
+        val ongoingBit = if (!showingTomorrow && snapshotNowMin in occ.startMin until occ.endMin) 1L else 0L
+        return (targetDayKey shl 24) or
+            ((occ.course.id.toLong() and 0xFFFFL) shl 8) or
+            ((position.toLong() and 0x7FL) shl 1) or
+            ongoingBit
+    }
+
     override fun hasStableIds(): Boolean = true
 }

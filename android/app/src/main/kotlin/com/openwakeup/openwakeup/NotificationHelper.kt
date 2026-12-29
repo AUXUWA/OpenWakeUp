@@ -57,13 +57,24 @@ object NotificationHelper {
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
+        val enabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return ContextCompat.checkSelfPermission(
+            val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
+            return granted && enabled
         }
-        return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        return enabled
+    }
+
+    fun isReminderChannelEnabled(context: Context): Boolean {
+        if (!hasNotificationPermission(context)) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        ensureChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = nm.getNotificationChannel(CHANNEL_REMINDER) ?: return true
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
     private fun launchAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
@@ -93,6 +104,10 @@ object NotificationHelper {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(launchAppPendingIntent(context, notificationId))
             .build()
@@ -154,7 +169,7 @@ object NotificationHelper {
         val now = Calendar.getInstance()
         val nowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val todayList = ScheduleStoreNative.coursesForDate(timetable, now)
-        val ongoing = todayList.firstOrNull { nowMin in it.startMin..it.endMin }
+        val ongoing = todayList.firstOrNull { nowMin in it.startMin until it.endMin }
         val next = todayList.firstOrNull { nowMin < it.startMin }
         val week = ScheduleStoreNative.calcCurrentWeek(timetable.startDate, timetable.maxWeek, now)
         val weekTag = if (week > 0) "第${week}周" else timetable.termName

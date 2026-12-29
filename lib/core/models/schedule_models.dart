@@ -690,7 +690,7 @@ List<ResolvedCourseOccurrence> coursesForDate(
         } else if (nowMin < safeS) {
           phase = CourseLivePhase.upcoming;
           untilStart = safeS - nowMin;
-        } else if (nowMin <= safeE) {
+        } else if (nowMin < safeE) {
           phase = CourseLivePhase.ongoing;
           remaining = safeE - nowMin;
           progress = ((nowMin - safeS) / math.max(1, safeE - safeS))

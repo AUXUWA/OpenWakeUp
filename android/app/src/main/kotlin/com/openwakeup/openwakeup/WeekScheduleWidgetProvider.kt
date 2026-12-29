@@ -16,6 +16,8 @@ class WeekScheduleWidgetProvider : AppWidgetProvider() {
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
+        ReminderScheduler.deliverDueClassReminders(context)
+        ReminderScheduler.rescheduleAll(context)
         updateWidgets(context, appWidgetManager, appWidgetIds)
     }
 
@@ -24,6 +26,8 @@ class WeekScheduleWidgetProvider : AppWidgetProvider() {
         if (intent.action == WidgetUpdater.ACTION_REFRESH_WIDGETS ||
             intent.action == WidgetUpdater.ACTION_WIDGET_PINNED
         ) {
+            ReminderScheduler.deliverDueClassReminders(context)
+            ReminderScheduler.rescheduleAll(context)
             WidgetUpdater.refreshAll(context)
         }
     }

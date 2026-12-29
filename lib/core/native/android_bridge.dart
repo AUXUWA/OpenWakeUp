@@ -15,7 +15,7 @@ class AppVersionInfo {
   final String versionName;
   final int versionCode;
 
-  static const fallback = AppVersionInfo(versionName: '1.1.2', versionCode: 6);
+  static const fallback = AppVersionInfo(versionName: '1.1.3', versionCode: 7);
 
   factory AppVersionInfo.fromMap(Map<Object?, Object?> map) => AppVersionInfo(
     versionName: (map['versionName'] as String?)?.trim().isNotEmpty == true
@@ -35,7 +35,9 @@ enum WidgetPinResult { requested, unsupported, failed }
 class NativeSyncStatus {
   const NativeSyncStatus({
     required this.notificationsGranted,
+    this.reminderChannelEnabled = true,
     required this.canScheduleExactAlarms,
+    this.ignoringBatteryOptimizations = true,
     required this.scheduledCount,
     required this.todayWidgetCount,
     required this.weekWidgetCount,
@@ -43,7 +45,9 @@ class NativeSyncStatus {
   });
 
   final bool notificationsGranted;
+  final bool reminderChannelEnabled;
   final bool canScheduleExactAlarms;
+  final bool ignoringBatteryOptimizations;
   final int scheduledCount;
   final int todayWidgetCount;
   final int weekWidgetCount;
@@ -51,7 +55,9 @@ class NativeSyncStatus {
 
   static const fallback = NativeSyncStatus(
     notificationsGranted: false,
+    reminderChannelEnabled: true,
     canScheduleExactAlarms: false,
+    ignoringBatteryOptimizations: true,
     scheduledCount: 0,
     todayWidgetCount: 0,
     weekWidgetCount: 0,
@@ -61,7 +67,10 @@ class NativeSyncStatus {
   factory NativeSyncStatus.fromMap(Map<Object?, Object?> map) =>
       NativeSyncStatus(
         notificationsGranted: map['notificationsGranted'] == true,
+        reminderChannelEnabled: map['reminderChannelEnabled'] != false,
         canScheduleExactAlarms: map['canScheduleExactAlarms'] == true,
+        ignoringBatteryOptimizations:
+            map['ignoringBatteryOptimizations'] != false,
         scheduledCount: (map['scheduledCount'] as num?)?.toInt() ?? 0,
         todayWidgetCount: (map['todayWidgetCount'] as num?)?.toInt() ?? 0,
         weekWidgetCount: (map['weekWidgetCount'] as num?)?.toInt() ?? 0,
@@ -145,6 +154,13 @@ class AndroidBridge {
     if (!isSupported) return;
     try {
       await _channel.invokeMethod<void>('openExactAlarmSettings');
+    } catch (_) {}
+  }
+
+  Future<void> requestIgnoreBatteryOptimizations() async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod<void>('requestIgnoreBatteryOptimizations');
     } catch (_) {}
   }
 

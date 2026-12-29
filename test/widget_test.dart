@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:openwakeup/core/glass/optical_glass_frame_gate.dart';
 import 'package:openwakeup/core/glass/theme_controller.dart';
 import 'package:openwakeup/core/models/schedule_models.dart';
+import 'package:openwakeup/core/native/android_bridge.dart';
 import 'package:openwakeup/core/parsers/schedule_codec.dart';
 import 'package:openwakeup/core/update/ota_controller.dart';
 import 'package:openwakeup/main.dart';
@@ -219,6 +220,71 @@ void main() {
       expect(restored.eveningBriefTimeText, '21:30');
       expect(restored.dailyBriefFollowFirstClass, isTrue);
       expect(restored.dailyBriefBeforeFirstMinutes, 60);
+    });
+
+    test('Course phase uses exact half-open [start, end) boundary and NativeSyncStatus parses health flags', () {
+      const timetable = Timetable(
+        id: 't1',
+        termName: 'Test',
+        startDate: '2026-09-07',
+        maxWeek: 18,
+        nodes: kDefaultNodes,
+        items: [
+          CourseItem(
+            id: 1,
+            name: '高等数学',
+            day: 1,
+            startNode: 1,
+            step: 2, // 08:00 - 09:40
+            startWeek: 1,
+            endWeek: 16,
+          ),
+        ],
+      );
+
+      final beforeStart = coursesForDate(
+        timetable,
+        DateTime(2026, 9, 7, 7, 59),
+        now: DateTime(2026, 9, 7, 7, 59),
+      );
+      expect(beforeStart.single.phase, CourseLivePhase.upcoming);
+
+      final atStart = coursesForDate(
+        timetable,
+        DateTime(2026, 9, 7, 8, 0),
+        now: DateTime(2026, 9, 7, 8, 0),
+      );
+      expect(atStart.single.phase, CourseLivePhase.ongoing);
+
+      final lastOngoingMin = coursesForDate(
+        timetable,
+        DateTime(2026, 9, 7, 9, 39),
+        now: DateTime(2026, 9, 7, 9, 39),
+      );
+      expect(lastOngoingMin.single.phase, CourseLivePhase.ongoing);
+
+      final atEnd = coursesForDate(
+        timetable,
+        DateTime(2026, 9, 7, 9, 40),
+        now: DateTime(2026, 9, 7, 9, 40),
+      );
+      expect(atEnd.single.phase, CourseLivePhase.finished);
+
+      final status = NativeSyncStatus.fromMap({
+        'notificationsGranted': true,
+        'reminderChannelEnabled': false,
+        'canScheduleExactAlarms': true,
+        'ignoringBatteryOptimizations': false,
+        'scheduledCount': 6,
+        'todayWidgetCount': 1,
+        'weekWidgetCount': 0,
+        'pinWidgetSupported': true,
+      });
+      expect(status.notificationsGranted, isTrue);
+      expect(status.reminderChannelEnabled, isFalse);
+      expect(status.canScheduleExactAlarms, isTrue);
+      expect(status.ignoringBatteryOptimizations, isFalse);
+      expect(status.scheduledCount, 6);
     });
   });
 
