@@ -1,6 +1,7 @@
 package com.openwakeup.openwakeup
 
 import android.Manifest
+import android.app.Activity
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -10,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.FileProvider
@@ -17,116 +19,264 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.FileInputStream
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "com.openwakeup.app/native"
         private const val REQ_POST_NOTIFICATIONS = 4012
+        private const val REQ_PICK_SCHEDULE_FILE = 4013
+        private const val MAX_IMPORT_BYTES = 2 * 1024 * 1024 // 2 MB
         private const val PREF_PERM = "openwakeup_perm_state"
         private const val KEY_NOTIF_REQUESTED = "notif_perm_requested"
     }
 
+    private var methodChannel: MethodChannel? = null
     private var pendingPermResult: MethodChannel.Result? = null
+    private var pendingFilePickResult: MethodChannel.Result? = null
+    private var pendingLaunchAction: Map<String, Any>? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         NotificationHelper.ensureChannels(this)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "syncAll" -> {
-                        val timetableJson = call.argument<String>("timetableJson") ?: ""
-                        val reminderJson = call.argument<String>("reminderJson") ?: ""
-                        val widgetJson = call.argument<String>("widgetJson") ?: ""
-                        ScheduleStoreNative.saveAll(this, timetableJson, reminderJson, widgetJson)
-                        val count = ReminderScheduler.rescheduleAll(this)
-                        WidgetUpdater.refreshAll(this)
-                        result.success(buildStatusMap(scheduledOverride = count))
-                    }
-                    "getStatus" -> {
-                        result.success(buildStatusMap())
-                    }
-                    "getAppVersion" -> {
-                        result.success(readAppVersion())
-                    }
-                    "getOtaCacheDir" -> {
-                        val dir = File(cacheDir, "ota")
-                        if (!dir.exists()) dir.mkdirs()
-                        result.success(dir.absolutePath)
-                    }
-                    "installApk" -> {
-                        val path = call.argument<String>("path") ?: ""
-                        result.success(installApk(path))
-                    }
-                    "openUrl" -> {
-                        val url = call.argument<String>("url") ?: ""
-                        result.success(openUrl(url))
-                    }
-                    "requestNotificationPermission" -> {
-                        if (NotificationHelper.hasNotificationPermission(this)) {
-                            result.success("granted")
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val prefs = getSharedPreferences(PREF_PERM, Context.MODE_PRIVATE)
-                            val askedBefore = prefs.getBoolean(KEY_NOTIF_REQUESTED, false)
-                            val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
-                                this,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            )
-                            if (askedBefore && !canAskAgain) {
-                                openNotificationSettings()
-                                result.success("settings_opened")
-                            } else {
-                                prefs.edit().putBoolean(KEY_NOTIF_REQUESTED, true).apply()
-                                pendingPermResult = result
-                                ActivityCompat.requestPermissions(
-                                    this,
-                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                                    REQ_POST_NOTIFICATIONS
-                                )
-                            }
-                        } else {
+        // Parse initial cold-start intent (widget tap, notification tap, or Open With file).
+        if (pendingLaunchAction == null && intent != null) {
+            pendingLaunchAction = extractLaunchAction(intent)
+        }
+
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        methodChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "syncAll" -> {
+                    val timetableJson = call.argument<String>("timetableJson") ?: ""
+                    val reminderJson = call.argument<String>("reminderJson") ?: ""
+                    val widgetJson = call.argument<String>("widgetJson") ?: ""
+                    ScheduleStoreNative.saveAll(this, timetableJson, reminderJson, widgetJson)
+                    val count = ReminderScheduler.rescheduleAll(this)
+                    WidgetUpdater.refreshAll(this)
+                    result.success(buildStatusMap(scheduledOverride = count))
+                }
+                "getStatus" -> {
+                    result.success(buildStatusMap())
+                }
+                "getInitialLaunchAction" -> {
+                    val action = pendingLaunchAction
+                    pendingLaunchAction = null
+                    result.success(action)
+                }
+                "pickScheduleFile" -> {
+                    pickScheduleFile(result)
+                }
+                "getAppVersion" -> {
+                    result.success(readAppVersion())
+                }
+                "getOtaCacheDir" -> {
+                    val dir = File(cacheDir, "ota")
+                    if (!dir.exists()) dir.mkdirs()
+                    result.success(dir.absolutePath)
+                }
+                "sha256File" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    result.success(sha256File(path))
+                }
+                "installApk" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    result.success(installApk(path))
+                }
+                "openUrl" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    result.success(openUrl(url))
+                }
+                "requestNotificationPermission" -> {
+                    if (NotificationHelper.hasNotificationPermission(this)) {
+                        result.success("granted")
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val prefs = getSharedPreferences(PREF_PERM, Context.MODE_PRIVATE)
+                        val askedBefore = prefs.getBoolean(KEY_NOTIF_REQUESTED, false)
+                        val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+                            this,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        )
+                        if (askedBefore && !canAskAgain) {
                             openNotificationSettings()
                             result.success("settings_opened")
+                        } else {
+                            prefs.edit().putBoolean(KEY_NOTIF_REQUESTED, true).apply()
+                            pendingPermResult = result
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQ_POST_NOTIFICATIONS
+                            )
                         }
-                    }
-                    "openNotificationSettings" -> {
+                    } else {
                         openNotificationSettings()
-                        result.success(null)
+                        result.success("settings_opened")
                     }
-                    "openExactAlarmSettings" -> {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            try {
-                                startActivity(
-                                    Intent(
-                                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                        Uri.parse("package:$packageName")
-                                    )
+                }
+                "openNotificationSettings" -> {
+                    openNotificationSettings()
+                    result.success(null)
+                }
+                "openExactAlarmSettings" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                    Uri.parse("package:$packageName")
                                 )
-                            } catch (_: Exception) {
-                                try {
-                                    startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-                                } catch (_: Exception) {}
-                            }
+                            )
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                            } catch (_: Exception) {}
                         }
-                        result.success(null)
                     }
-                    "requestIgnoreBatteryOptimizations" -> {
-                        requestIgnoreBatteryOptimizations()
-                        result.success(null)
+                    result.success(null)
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    requestIgnoreBatteryOptimizations()
+                    result.success(null)
+                }
+                "sendTestNotification" -> {
+                    val title = call.argument<String>("title") ?: "OpenWakeUp 测试通知"
+                    val body = call.argument<String>("body") ?: "课前提醒通道工作正常"
+                    result.success(NotificationHelper.sendTestNotification(this, title, body))
+                }
+                "requestPinWidget" -> {
+                    val kind = call.argument<String>("kind") ?: "today"
+                    result.success(requestPinWidget(kind))
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val action = extractLaunchAction(intent) ?: return
+        val ch = methodChannel
+        if (ch != null) {
+            ch.invokeMethod("onLaunchAction", action)
+        } else {
+            pendingLaunchAction = action
+        }
+    }
+
+    private fun extractLaunchAction(intent: Intent): Map<String, Any>? {
+        val map = mutableMapOf<String, Any>()
+
+        if (intent.hasExtra(NotificationHelper.EXTRA_OPEN_TAB)) {
+            map["openTab"] = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_TAB, 0)
+        }
+        if (intent.hasExtra(NotificationHelper.EXTRA_COURSE_ID)) {
+            val cid = intent.getIntExtra(NotificationHelper.EXTRA_COURSE_ID, -1)
+            if (cid > 0) map["courseId"] = cid
+        }
+
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data
+                if (uri != null) {
+                    val read = readTextFromUri(uri)
+                    if (read != null) {
+                        map["importName"] = read.first
+                        map["importText"] = read.second
                     }
-                    "sendTestNotification" -> {
-                        val title = call.argument<String>("title") ?: "OpenWakeUp 测试通知"
-                        val body = call.argument<String>("body") ?: "课前提醒通道工作正常"
-                        result.success(NotificationHelper.sendTestNotification(this, title, body))
-                    }
-                    "requestPinWidget" -> {
-                        val kind = call.argument<String>("kind") ?: "today"
-                        result.success(requestPinWidget(kind))
-                    }
-                    else -> result.notImplemented()
                 }
             }
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (streamUri != null) {
+                    val read = readTextFromUri(streamUri)
+                    if (read != null) {
+                        map["importName"] = read.first
+                        map["importText"] = read.second
+                    }
+                } else {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                    if (!sharedText.isNullOrEmpty()) {
+                        map["importName"] = "分享内容"
+                        map["importText"] = sharedText
+                    }
+                }
+            }
+        }
+
+        return if (map.isEmpty()) null else map
+    }
+
+    private fun pickScheduleFile(result: MethodChannel.Result) {
+        if (pendingFilePickResult != null) {
+            pendingFilePickResult?.success(null)
+            pendingFilePickResult = null
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "text/calendar",
+                    "application/json",
+                    "text/plain",
+                    "application/octet-stream",
+                    "*/*"
+                )
+            )
+        }
+        return try {
+            pendingFilePickResult = result
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_PICK_SCHEDULE_FILE)
+        } catch (_: Exception) {
+            pendingFilePickResult = null
+            result.success(null)
+        }
+    }
+
+    private fun readTextFromUri(uri: Uri): Pair<String, String>? {
+        return try {
+            var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "schedule"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val name = cursor.getString(idx)
+                            if (!name.isNullOrBlank()) displayName = name
+                        }
+                    }
+                }
+            val bytes = contentResolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_IMPORT_BYTES) return null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: return null
+            val content = String(bytes, StandardCharsets.UTF_8)
+            if (content.isBlank()) null else displayName to content
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun readAppVersion(): Map<String, Any> {
@@ -152,6 +302,25 @@ class MainActivity : FlutterActivity() {
             )
         } catch (_: Exception) {
             mapOf("versionName" to "1.0.0", "versionCode" to 1L)
+        }
+    }
+
+    private fun sha256File(path: String): String? {
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { fis ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val read = fis.read(buf)
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -300,6 +469,26 @@ class MainActivity : FlutterActivity() {
             if (ok) "requested" else "unsupported"
         } catch (_: Exception) {
             "failed"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_SCHEDULE_FILE) {
+            val pending = pendingFilePickResult
+            pendingFilePickResult = null
+            if (pending == null) return
+            if (resultCode != Activity.RESULT_OK || data?.data == null) {
+                pending.success(null)
+                return
+            }
+            val read = readTextFromUri(data.data!!)
+            if (read == null) {
+                pending.success(null)
+            } else {
+                pending.success(mapOf("name" to read.first, "content" to read.second))
+            }
         }
     }
 

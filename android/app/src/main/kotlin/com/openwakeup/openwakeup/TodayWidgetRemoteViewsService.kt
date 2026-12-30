@@ -21,6 +21,8 @@ private class TodayWidgetRemoteViewsFactory(
     private var showRoom: Boolean = true
     private var targetDayKey: Long = 0L
     private var snapshotNowMin: Int = 0
+    private var accentFg: Int = 0
+    private var accentSoft: Int = 0
 
     override fun onCreate() {
         loadData()
@@ -32,20 +34,17 @@ private class TodayWidgetRemoteViewsFactory(
 
     private fun loadData() {
         val now = Calendar.getInstance()
-        snapshotNowMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val timetable = ScheduleStoreNative.loadTimetable(context)
         val widgetCfg = ScheduleStoreNative.loadWidgetSettings(context)
+        val state = TodayScheduleWidgetProvider.resolveDisplayState(timetable, widgetCfg, now)
+        val (fg, soft) = WidgetUpdater.resolveAccentColors(context, widgetCfg.accentColor)
         showRoom = widgetCfg.showRoom
-        val (targetDate, isTomorrow) = TodayScheduleWidgetProvider.resolveTargetDate(
-            timetable,
-            widgetCfg,
-            now
-        )
-        showingTomorrow = isTomorrow
-        targetDayKey = ScheduleStoreNative.dateKey(targetDate).toLong()
-        courses = if (timetable != null) {
-            ScheduleStoreNative.coursesForDate(timetable, targetDate)
-        } else emptyList()
+        showingTomorrow = state.showingTomorrow
+        snapshotNowMin = state.nowMin
+        targetDayKey = ScheduleStoreNative.dateKey(state.targetDate).toLong()
+        courses = state.visibleCourses
+        accentFg = fg
+        accentSoft = soft
     }
 
     override fun onDestroy() {
@@ -63,7 +62,9 @@ private class TodayWidgetRemoteViewsFactory(
             occ = courses[position],
             showingTomorrow = showingTomorrow,
             showRoom = showRoom,
-            nowMin = snapshotNowMin
+            nowMin = snapshotNowMin,
+            accentFg = accentFg,
+            accentSoft = accentSoft
         )
     }
 
@@ -72,11 +73,15 @@ private class TodayWidgetRemoteViewsFactory(
 
     override fun getItemId(position: Int): Long {
         val occ = courses.getOrNull(position) ?: return position.toLong()
-        val ongoingBit = if (!showingTomorrow && snapshotNowMin in occ.startMin until occ.endMin) 1L else 0L
+        val phaseBits = when {
+            !showingTomorrow && snapshotNowMin in occ.startMin until occ.endMin -> 1L
+            !showingTomorrow && snapshotNowMin >= occ.endMin -> 2L
+            else -> 0L
+        }
         return (targetDayKey shl 24) or
             ((occ.course.id.toLong() and 0xFFFFL) shl 8) or
-            ((position.toLong() and 0x7FL) shl 1) or
-            ongoingBit
+            ((position.toLong() and 0x3FL) shl 2) or
+            phaseBits
     }
 
     override fun hasStableIds(): Boolean = true

@@ -240,11 +240,23 @@ class _SettingsViewState extends State<SettingsView> {
               SectionHeader(
                 title: '课表',
                 glyph: AppGlyphs.timetable,
-                trailing: SmallActionButton(
-                  label: '作息时间',
-                  glyph: AppGlyphs.clock,
-                  onPressed: () =>
-                      showNodeTimesEditorSheet(context, controller: ctrl),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SmallActionButton(
+                      label: '调休',
+                      glyph: AppGlyphs.calendar,
+                      onPressed: () =>
+                          showDateOverridesSheet(context, controller: ctrl),
+                    ),
+                    const SizedBox(width: 6),
+                    SmallActionButton(
+                      label: '作息时间',
+                      glyph: AppGlyphs.clock,
+                      onPressed: () =>
+                          showNodeTimesEditorSheet(context, controller: ctrl),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: 12),

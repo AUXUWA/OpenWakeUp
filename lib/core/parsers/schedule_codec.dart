@@ -61,6 +61,17 @@ CourseItem _clampCourse(Map<String, dynamic> raw, int fallbackId, int maxNodes) 
       ? rawColor.toInt()
       : hashCourseColor(name);
 
+  final rawCustom = raw['custom_weeks'] ?? raw['customWeeks'];
+  final customWeeks = rawCustom is List
+      ? (rawCustom
+            .whereType<num>()
+            .map((n) => n.toInt())
+            .where((w) => w >= 1 && w <= kMaxWeeks)
+            .toSet()
+            .toList()
+          ..sort())
+      : const <int>[];
+
   return CourseItem(
     id: _toInt(raw['id']) > 0 ? _toInt(raw['id']) : fallbackId,
     name: name.length > 64 ? name.substring(0, 64) : name,
@@ -72,6 +83,7 @@ CourseItem _clampCourse(Map<String, dynamic> raw, int fallbackId, int maxNodes) 
     startWeek: startWeek,
     endWeek: endWeek,
     weekType: weekType,
+    customWeeks: customWeeks,
     colorIdx: colorIdx,
     customStart: raw['custom_start'] != null
         ? padHhMm(raw['custom_start'].toString(), '')
@@ -129,6 +141,7 @@ List<CourseItem> _mapWakeupRows(
           'start_week': startWeek,
           'end_week': endWeek,
           'week_type': (wt == 1 || wt == 2) ? wt : 0,
+          'custom_weeks': r['custom_weeks'] ?? r['customWeeks'],
           'color_idx': r['color_idx'] ?? colorIdx,
           'custom_start': ownTime
               ? (r['startTime'] ?? '').toString()
@@ -484,6 +497,18 @@ Timetable parseScheduleImport(String rawText, {String? id}) {
     );
     final rawTerm =
         (parsed['term_name'] ?? parsed['termName'] ?? '我的课表').toString().trim();
+    final rawOverrides = parsed['date_overrides'];
+    final dateOverrides = <String, ScheduleDateOverride>{};
+    if (rawOverrides is Map) {
+      for (final entry in rawOverrides.entries) {
+        final normKey = normalizeDateStr(entry.key.toString());
+        if (normKey.isNotEmpty && entry.value is Map) {
+          dateOverrides[normKey] = ScheduleDateOverride.fromJson(
+            Map<String, dynamic>.from(entry.value as Map),
+          );
+        }
+      }
+    }
     return Timetable(
       id: id ?? 'json_${DateTime.now().millisecondsSinceEpoch}',
       termName: rawTerm.isEmpty ? '我的课表' : rawTerm,
@@ -497,6 +522,7 @@ Timetable parseScheduleImport(String rawText, {String? id}) {
           : items.any((it) => it.day > 5),
       nodes: nodes,
       items: items,
+      dateOverrides: dateOverrides,
     );
   }
 

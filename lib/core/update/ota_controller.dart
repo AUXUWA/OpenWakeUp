@@ -9,6 +9,133 @@ import '../native/android_bridge.dart';
 
 const String kDefaultGithubRepo = 'AUXUWA/OpenWakeUp';
 
+/// User-selectable OTA network route preference.
+enum OtaDownloadRoute {
+  mirror('镜像加速'),
+  direct('GitHub 直连');
+
+  const OtaDownloadRoute(this.label);
+
+  final String label;
+}
+
+/// Public GitHub Release proxy mirror descriptor (zero self-hosted backend).
+@immutable
+class OtaMirrorNode {
+  const OtaMirrorNode({
+    required this.id,
+    required this.label,
+    required this.prefix,
+    this.supportsApi = true,
+  });
+
+  final String id;
+  final String label;
+  final String prefix; // '' for direct GitHub, or 'https://<mirror>/'
+  final bool supportsApi;
+
+  bool get isDirect => prefix.isEmpty;
+
+  String rewriteUrl(String originalUrl) =>
+      prefix.isEmpty ? originalUrl : '$prefix$originalUrl';
+}
+
+const OtaMirrorNode kOtaDirectNode = OtaMirrorNode(
+  id: 'direct',
+  label: 'GitHub 直连',
+  prefix: '',
+);
+
+/// Verified public GitHub proxy mirror pool used for automatic failover.
+const List<OtaMirrorNode> kOtaMirrorNodes = [
+  OtaMirrorNode(
+    id: 'edgeone',
+    label: 'EdgeOne 镜像',
+    prefix: 'https://edgeone.gh-proxy.com/',
+  ),
+  OtaMirrorNode(
+    id: 'cdn',
+    label: 'CDN 镜像',
+    prefix: 'https://cdn.gh-proxy.com/',
+  ),
+  OtaMirrorNode(
+    id: 'ghproxy',
+    label: '主镜像',
+    prefix: 'https://gh-proxy.com/',
+  ),
+  OtaMirrorNode(
+    id: 'hk',
+    label: '香港节点',
+    prefix: 'https://hk.gh-proxy.com/',
+  ),
+  OtaMirrorNode(
+    id: 'ghproxy_org',
+    label: '备用节点',
+    prefix: 'https://gh-proxy.org/',
+  ),
+  OtaMirrorNode(
+    id: 'ghproxy_net',
+    label: '备用镜像',
+    prefix: 'https://ghproxy.net/',
+    supportsApi: false,
+  ),
+];
+
+/// Builds ordered candidate nodes for GitHub Releases API checks.
+List<OtaMirrorNode> buildApiCandidateNodes({
+  required OtaDownloadRoute route,
+  String? stickyMirrorId,
+}) {
+  final apiMirrors = kOtaMirrorNodes.where((n) => n.supportsApi).toList();
+  if (stickyMirrorId != null && stickyMirrorId.isNotEmpty) {
+    final idx = apiMirrors.indexWhere((n) => n.id == stickyMirrorId);
+    if (idx > 0) {
+      final hit = apiMirrors.removeAt(idx);
+      apiMirrors.insert(0, hit);
+    }
+  }
+  return route == OtaDownloadRoute.direct
+      ? [kOtaDirectNode, ...apiMirrors]
+      : [...apiMirrors, kOtaDirectNode];
+}
+
+/// Builds ordered candidate nodes for APK binary downloads.
+List<OtaMirrorNode> buildDownloadCandidateNodes({
+  required OtaDownloadRoute route,
+  String? stickyMirrorId,
+}) {
+  final mirrors = List<OtaMirrorNode>.from(kOtaMirrorNodes);
+  if (stickyMirrorId != null && stickyMirrorId.isNotEmpty) {
+    final idx = mirrors.indexWhere((n) => n.id == stickyMirrorId);
+    if (idx > 0) {
+      final hit = mirrors.removeAt(idx);
+      mirrors.insert(0, hit);
+    }
+  }
+  return route == OtaDownloadRoute.direct
+      ? [kOtaDirectNode, ...mirrors]
+      : [...mirrors, kOtaDirectNode];
+}
+
+/// Parses GitHub asset `digest` (e.g. `sha256:<64 hex>`) into lowercase 64-char hex.
+String? parseSha256Digest(Object? raw) {
+  if (raw == null) return null;
+  var s = raw.toString().trim().toLowerCase();
+  if (s.startsWith('sha256:')) {
+    s = s.substring(7).trim();
+  }
+  if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(s)) return null;
+  return s;
+}
+
+/// Validates APK / ZIP local file header magic bytes (`PK\x03\x04`).
+bool isValidApkMagicHeader(List<int> bytes) =>
+    bytes.length >= 4 &&
+    bytes[0] == 0x50 &&
+    bytes[1] == 0x4B &&
+    bytes[2] == 0x03 &&
+    bytes[3] == 0x04;
+
 /// Strips leading `v`/`V`, build metadata (`+...`), and splits numeric core
 /// plus optional pre-release tag.
 ({List<int> core, String preRelease}) _parseSemVer(String raw) {
@@ -90,6 +217,7 @@ class OtaRelease {
     this.apkName,
     this.apkUrl,
     this.apkSizeBytes = 0,
+    this.apkSha256,
     this.publishedAt,
   });
 
@@ -101,6 +229,7 @@ class OtaRelease {
   final String? apkName;
   final String? apkUrl;
   final int apkSizeBytes;
+  final String? apkSha256;
   final DateTime? publishedAt;
 
   bool get hasApk => apkUrl != null && apkUrl!.isNotEmpty;
@@ -123,6 +252,7 @@ class OtaRelease {
       apkName: apk?['name']?.toString(),
       apkUrl: apk?['browser_download_url']?.toString(),
       apkSizeBytes: (apk?['size'] as num?)?.toInt() ?? 0,
+      apkSha256: parseSha256Digest(apk?['digest']),
       publishedAt: publishedRaw.isNotEmpty
           ? DateTime.tryParse(publishedRaw)
           : null,
@@ -148,16 +278,21 @@ String formatBytesCompact(int bytes) {
   return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
-/// Direct GitHub Releases OTA updater (zero external HTTP/installer plugins).
+/// GitHub Releases OTA updater with multi-mirror failover, APK header check,
+/// size check, and SHA-256 verification (zero self-hosted backend required).
 class OtaController extends ChangeNotifier {
   OtaController({
     SharedPreferences? prefs,
     AndroidBridge? bridge,
     this.repo = kDefaultGithubRepo,
   }) : _prefs = prefs,
-       _bridge = bridge ?? AndroidBridge();
+       _bridge = bridge ?? AndroidBridge() {
+    _loadPrefs();
+  }
 
   static const _kLastCheckMs = 'ow_ota_last_check_ms';
+  static const _kRouteKey = 'ow_ota_route_v1';
+  static const _kStickyMirrorKey = 'ow_ota_sticky_mirror_v1';
   static const Duration _startupThrottle = Duration(hours: 12);
 
   final SharedPreferences? _prefs;
@@ -166,6 +301,9 @@ class OtaController extends ChangeNotifier {
 
   AppVersionInfo _currentVersion = AppVersionInfo.fallback;
   OtaStage _stage = OtaStage.idle;
+  OtaDownloadRoute _route = OtaDownloadRoute.mirror;
+  String? _stickyMirrorId;
+  String _activeNodeLabel = '';
   OtaRelease? _latestRelease;
   double _downloadProgress = 0.0;
   int _downloadedBytes = 0;
@@ -179,6 +317,8 @@ class OtaController extends ChangeNotifier {
 
   AppVersionInfo get currentVersion => _currentVersion;
   OtaStage get stage => _stage;
+  OtaDownloadRoute get route => _route;
+  String get activeNodeLabel => _activeNodeLabel;
   OtaRelease? get latestRelease => _latestRelease;
   double get downloadProgress => _downloadProgress;
   int get downloadedBytes => _downloadedBytes;
@@ -192,6 +332,33 @@ class OtaController extends ChangeNotifier {
 
   bool get isBusy =>
       _stage == OtaStage.checking || _stage == OtaStage.downloading;
+
+  void _loadPrefs() {
+    final p = _prefs;
+    if (p == null) return;
+    final rawRoute = p.getString(_kRouteKey);
+    if (rawRoute != null) {
+      _route = OtaDownloadRoute.values.firstWhere(
+        (r) => r.name == rawRoute,
+        orElse: () => OtaDownloadRoute.mirror,
+      );
+    }
+    _stickyMirrorId = p.getString(_kStickyMirrorKey);
+  }
+
+  void setRoute(OtaDownloadRoute next) {
+    if (_route == next || _stage == OtaStage.downloading) return;
+    _route = next;
+    _prefs?.setString(_kRouteKey, next.name);
+    notifyListeners();
+  }
+
+  void _rememberWorkingMirror(OtaMirrorNode node) {
+    if (node.isDirect) return;
+    if (_stickyMirrorId == node.id) return;
+    _stickyMirrorId = node.id;
+    _prefs?.setString(_kStickyMirrorKey, node.id);
+  }
 
   /// Loads installed package version and optionally runs a throttled silent check.
   Future<void> initialize({bool checkSilently = true}) async {
@@ -208,7 +375,8 @@ class OtaController extends ChangeNotifier {
     await checkForUpdate(silent: true);
   }
 
-  /// Queries `https://api.github.com/repos/<repo>/releases/latest` directly.
+  /// Queries GitHub Releases `/latest` with automatic multi-mirror failover
+  /// (protects against campus-network 403 rate limits and GitHub timeouts).
   Future<bool> checkForUpdate({bool silent = false}) async {
     if (_stage == OtaStage.checking || _stage == OtaStage.downloading) {
       return hasUpdate;
@@ -218,82 +386,87 @@ class OtaController extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..userAgent = 'OpenWakeUp-OTA/${_currentVersion.versionName}';
+    final apiUrl = 'https://api.github.com/repos/$repo/releases/latest';
+    final candidates = buildApiCandidateNodes(
+      route: _route,
+      stickyMirrorId: _stickyMirrorId,
+    );
 
-    try {
-      final uri = Uri.https('api.github.com', '/repos/$repo/releases/latest');
-      final req = await client.getUrl(uri).timeout(const Duration(seconds: 12));
-      req.headers.set('Accept', 'application/vnd.github+json');
-      final res = await req.close().timeout(const Duration(seconds: 12));
-      final body = await res
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 12));
+    int? lastStatusCode;
+    for (final node in candidates) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 7)
+        ..userAgent = 'OpenWakeUp-OTA/${_currentVersion.versionName}';
+      try {
+        final targetUrl = node.rewriteUrl(apiUrl);
+        final req = await client
+            .getUrl(Uri.parse(targetUrl))
+            .timeout(const Duration(seconds: 8));
+        req.headers.set('Accept', 'application/vnd.github+json');
+        final res = await req.close().timeout(const Duration(seconds: 8));
+        final body = await res
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 8));
 
-      await _prefs?.setInt(
-        _kLastCheckMs,
-        DateTime.now().millisecondsSinceEpoch,
-      );
-
-      if (res.statusCode == 404) {
-        _latestRelease = null;
-        _stage = OtaStage.upToDate;
-        notifyListeners();
-        return false;
-      }
-
-      if (res.statusCode != 200) {
-        if (silent) {
-          _stage = OtaStage.idle;
-        } else {
-          _stage = OtaStage.error;
-          _errorMessage = res.statusCode == 403
-              ? '请求过于频繁，请稍后再试'
-              : '检查更新失败 (${res.statusCode})';
+        lastStatusCode = res.statusCode;
+        if (res.statusCode == 404) {
+          await _prefs?.setInt(
+            _kLastCheckMs,
+            DateTime.now().millisecondsSinceEpoch,
+          );
+          _latestRelease = null;
+          _stage = OtaStage.upToDate;
+          notifyListeners();
+          return false;
         }
-        notifyListeners();
-        return false;
-      }
+        if (res.statusCode != 200) {
+          // On 403 (rate limit) or 5xx, try next mirror seamlessly.
+          continue;
+        }
 
-      final decoded = jsonDecode(body);
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('响应格式异常');
-      }
-      final release = OtaRelease.fromGitHubJson(decoded);
-      if (release == null) {
-        _stage = OtaStage.upToDate;
-        notifyListeners();
-        return false;
-      }
+        final decoded = jsonDecode(body);
+        if (decoded is! Map<String, dynamic>) continue;
+        final release = OtaRelease.fromGitHubJson(decoded);
+        if (release == null) continue;
 
-      _latestRelease = release;
-      if (compareSemVer(release.version, _currentVersion.versionName) > 0) {
-        _stage = OtaStage.available;
-        notifyListeners();
-        return true;
-      } else {
-        _stage = OtaStage.upToDate;
-        notifyListeners();
-        return false;
+        _rememberWorkingMirror(node);
+        await _prefs?.setInt(
+          _kLastCheckMs,
+          DateTime.now().millisecondsSinceEpoch,
+        );
+
+        _latestRelease = release;
+        if (compareSemVer(release.version, _currentVersion.versionName) > 0) {
+          _stage = OtaStage.available;
+          notifyListeners();
+          return true;
+        } else {
+          _stage = OtaStage.upToDate;
+          notifyListeners();
+          return false;
+        }
+      } catch (_) {
+        // Try next candidate mirror / direct route.
+      } finally {
+        client.close(force: true);
       }
-    } catch (_) {
-      if (silent) {
-        _stage = OtaStage.idle;
-      } else {
-        _stage = OtaStage.error;
-        _errorMessage = '无法连接 GitHub';
-      }
-      notifyListeners();
-      return false;
-    } finally {
-      client.close(force: true);
     }
+
+    if (silent) {
+      _stage = OtaStage.idle;
+    } else {
+      _stage = OtaStage.error;
+      _errorMessage = lastStatusCode == 403
+          ? '请求过于频繁，请稍后再试'
+          : '无法连接更新源，请检查网络';
+    }
+    notifyListeners();
+    return false;
   }
 
-  /// Streams the APK directly from GitHub Release assets into cache and invokes
-  /// the Android system package installer upon completion.
+  /// Streams the APK through verified GitHub mirrors (with automatic failover,
+  /// stall detection, APK header verification, size check, and SHA-256 check).
   Future<ApkInstallResult?> downloadAndInstall() async {
     final release = _latestRelease;
     if (release == null) return null;
@@ -306,7 +479,11 @@ class OtaController extends ChangeNotifier {
     }
 
     if (!_bridge.isSupported) {
-      await _bridge.openUrl(release.apkUrl!);
+      final firstNode = buildDownloadCandidateNodes(
+        route: _route,
+        stickyMirrorId: _stickyMirrorId,
+      ).first;
+      await _bridge.openUrl(firstNode.rewriteUrl(release.apkUrl!));
       return null;
     }
 
@@ -343,19 +520,72 @@ class OtaController extends ChangeNotifier {
     _errorMessage = null;
     notifyListeners();
 
+    final candidates = buildDownloadCandidateNodes(
+      route: _route,
+      stickyMirrorId: _stickyMirrorId,
+    );
+
+    for (final node in candidates) {
+      if (_downloadCancelled) break;
+
+      _activeNodeLabel = node.label;
+      _downloadProgress = 0.0;
+      _downloadedBytes = 0;
+      _totalBytes = release.apkSizeBytes;
+      notifyListeners();
+
+      final ok = await _tryDownloadFromNode(
+        node: node,
+        release: release,
+        targetFile: targetFile,
+      );
+      if (ok) {
+        _rememberWorkingMirror(node);
+        _downloadProgress = 1.0;
+        _downloadedFilePath = targetFile.path;
+        _stage = OtaStage.readyToInstall;
+        notifyListeners();
+        return await installDownloaded();
+      }
+    }
+
+    if (_downloadCancelled) {
+      _stage = OtaStage.available;
+      _activeNodeLabel = '';
+      _downloadProgress = 0.0;
+      _downloadedBytes = 0;
+      notifyListeners();
+      return null;
+    }
+
+    _stage = OtaStage.error;
+    _activeNodeLabel = '';
+    _errorMessage = '下载失败，请切换线路重试或浏览器打开';
+    notifyListeners();
+    return ApkInstallResult.failed;
+  }
+
+  Future<bool> _tryDownloadFromNode({
+    required OtaMirrorNode node,
+    required OtaRelease release,
+    required File targetFile,
+  }) async {
     final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15)
+      ..connectionTimeout = const Duration(seconds: 10)
       ..userAgent = 'OpenWakeUp-OTA/${_currentVersion.versionName}';
     _activeDownloadClient = client;
 
     IOSink? sink;
     try {
+      if (await targetFile.exists()) await targetFile.delete();
+
+      final targetUrl = node.rewriteUrl(release.apkUrl!);
       final req = await client
-          .getUrl(Uri.parse(release.apkUrl!))
-          .timeout(const Duration(seconds: 20));
+          .getUrl(Uri.parse(targetUrl))
+          .timeout(const Duration(seconds: 12));
       req.followRedirects = true;
       req.maxRedirects = 8;
-      final res = await req.close().timeout(const Duration(seconds: 20));
+      final res = await req.close().timeout(const Duration(seconds: 15));
 
       if (res.statusCode != 200) {
         throw HttpException('HTTP ${res.statusCode}');
@@ -369,10 +599,24 @@ class OtaController extends ChangeNotifier {
       sink = targetFile.openWrite();
       var received = 0;
       var lastNotifyMs = 0;
+      final magicHeader = <int>[];
+      var magicChecked = false;
 
-      await for (final chunk in res) {
+      await for (final chunk in res.timeout(const Duration(seconds: 15))) {
         if (_downloadCancelled) {
           throw StateError('cancelled');
+        }
+        if (!magicChecked) {
+          for (final b in chunk) {
+            magicHeader.add(b);
+            if (magicHeader.length == 4) break;
+          }
+          if (magicHeader.length >= 4) {
+            magicChecked = true;
+            if (!isValidApkMagicHeader(magicHeader)) {
+              throw const FormatException('Not a valid APK archive');
+            }
+          }
         }
         sink.add(chunk);
         received += chunk.length;
@@ -391,30 +635,32 @@ class OtaController extends ChangeNotifier {
       await sink.close();
       sink = null;
 
-      _downloadProgress = 1.0;
-      _downloadedFilePath = targetFile.path;
-      _stage = OtaStage.readyToInstall;
-      notifyListeners();
+      if (!magicChecked || received < 1024 * 100) {
+        throw const FormatException('Incomplete APK download');
+      }
 
-      return await installDownloaded();
-    } catch (e) {
+      final expectedSize = contentLength > 0
+          ? contentLength
+          : release.apkSizeBytes;
+      if (expectedSize > 0 && received != expectedSize) {
+        throw const FormatException('APK size mismatch');
+      }
+
+      if (release.apkSha256 != null) {
+        final actualHash = await _bridge.sha256File(targetFile.path);
+        if (actualHash != null &&
+            actualHash.toLowerCase() != release.apkSha256!.toLowerCase()) {
+          throw const FormatException('APK SHA-256 mismatch');
+        }
+      }
+
+      return true;
+    } catch (_) {
       await sink?.close();
       try {
         if (await targetFile.exists()) await targetFile.delete();
       } catch (_) {}
-
-      if (_downloadCancelled) {
-        _stage = OtaStage.available;
-        _downloadProgress = 0.0;
-        _downloadedBytes = 0;
-        notifyListeners();
-        return null;
-      }
-
-      _stage = OtaStage.error;
-      _errorMessage = '下载失败，请重试或浏览器打开';
-      notifyListeners();
-      return ApkInstallResult.failed;
+      return false;
     } finally {
       if (_activeDownloadClient == client) {
         _activeDownloadClient = null;

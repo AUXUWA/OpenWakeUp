@@ -35,6 +35,7 @@ class ScheduleController extends ChangeNotifier {
   NativeSyncStatus _nativeStatus = NativeSyncStatus.fallback;
   DateTime _now = DateTime.now();
   DateTime? _lastNativeSyncAt;
+  int? _accentColorArgb;
   Timer? _clockTimer;
   Timer? _syncDebounceTimer;
   BannerCallback? onBanner;
@@ -53,6 +54,21 @@ class ScheduleController extends ChangeNotifier {
   int get currentWeek {
     final t = activeTimetable;
     return calcCurrentWeek(t.startDate, t.maxWeek, _now);
+  }
+
+  TermStatus get termStatus {
+    final t = activeTimetable;
+    return calcTermStatus(t.startDate, t.maxWeek, _now);
+  }
+
+  void setAccentColor(int argb, {bool sync = true}) {
+    if (_accentColorArgb == argb) return;
+    _accentColorArgb = argb;
+    if (!sync) return;
+    _syncDebounceTimer?.cancel();
+    _syncDebounceTimer = Timer(const Duration(milliseconds: 220), () {
+      unawaited(syncNative());
+    });
   }
 
   void start() {
@@ -149,6 +165,7 @@ class ScheduleController extends ChangeNotifier {
       timetable: activeTimetable,
       reminder: _reminder,
       widgetSettings: _widgetSettings,
+      accentColorArgb: _accentColorArgb,
     );
     _nativeStatus = status;
     notifyListeners();
@@ -321,6 +338,39 @@ class ScheduleController extends ChangeNotifier {
     );
     notify('已复制课程到次日', level: BannerLevel.success);
   }
+
+  // ---- Single-Day Holiday / Make-up Overrides ----
+
+  void setDateOverride(String dateStr, ScheduleDateOverride override) {
+    final norm = normalizeDateStr(dateStr);
+    if (norm.isEmpty) return;
+    updateActiveTimetable((t) {
+      final next = Map<String, ScheduleDateOverride>.from(t.dateOverrides);
+      next[norm] = override;
+      return t.copyWith(dateOverrides: next);
+    });
+    notify('已保存调休设置', level: BannerLevel.success);
+  }
+
+  void removeDateOverride(String dateStr) {
+    final norm = normalizeDateStr(dateStr);
+    if (norm.isEmpty) return;
+    updateActiveTimetable((t) {
+      final next = Map<String, ScheduleDateOverride>.from(t.dateOverrides);
+      next.remove(norm);
+      return t.copyWith(dateOverrides: next);
+    });
+    notify('已移除调休设置', level: BannerLevel.success);
+  }
+
+  Future<PickedScheduleFile?> pickScheduleFile() => _bridge.pickScheduleFile();
+
+  Future<NativeLaunchAction?> getInitialLaunchAction() =>
+      _bridge.getInitialLaunchAction();
+
+  void setLaunchActionHandler(
+    void Function(NativeLaunchAction action)? handler,
+  ) => _bridge.setLaunchActionHandler(handler);
 
   // ---- Import / Export ----
 

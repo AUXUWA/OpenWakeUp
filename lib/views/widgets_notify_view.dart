@@ -32,7 +32,6 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
     final native = controller.nativeStatus;
     final timetable = controller.activeTimetable;
     final now = controller.now;
-    final todayList = coursesForDate(timetable, now, now: now);
 
     final activeWidgetKind = _previewTab == 0 ? 'today' : 'week';
     final pinnedCount = _previewTab == 0
@@ -74,9 +73,8 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
                       ? _TodayWidgetPreview(
                           key: const ValueKey('today_preview'),
                           timetable: timetable,
-                          todayList: todayList,
-                          currentWeek: controller.currentWeek,
-                          glassAlpha: widgetCfg.glassAlpha,
+                          now: now,
+                          widgetCfg: widgetCfg,
                         )
                       : _WeekWidgetPreview(
                           key: const ValueKey('week_preview'),
@@ -138,6 +136,13 @@ class _WidgetsNotifyViewState extends State<WidgetsNotifyView> {
               value: widgetCfg.showTomorrowAfterFinish,
               onChanged: (v) => controller.updateWidgetSettings(
                 (c) => c.copyWith(showTomorrowAfterFinish: v),
+              ),
+            ),
+            _SwitchRow(
+              title: '隐藏已结束课程',
+              value: widgetCfg.hideFinishedToday,
+              onChanged: (v) => controller.updateWidgetSettings(
+                (c) => c.copyWith(hideFinishedToday: v),
               ),
             ),
             _SwitchRow(
@@ -608,22 +613,89 @@ class _TodayWidgetPreview extends StatelessWidget {
   const _TodayWidgetPreview({
     super.key,
     required this.timetable,
-    required this.todayList,
-    required this.currentWeek,
-    required this.glassAlpha,
+    required this.now,
+    required this.widgetCfg,
   });
 
   final Timetable timetable;
-  final List<ResolvedCourseOccurrence> todayList;
-  final int currentWeek;
-  final double glassAlpha;
+  final DateTime now;
+  final WidgetSettings widgetCfg;
 
   @override
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
     final dark = cs.brightness == Brightness.dark;
-    final now = DateTime.now();
-    final previewItems = todayList.take(3).toList();
+    final todayList = coursesForDate(timetable, now, now: now);
+    final todayStatus = calcTermStatus(timetable.startDate, timetable.maxWeek, now);
+    final nowMin = now.hour * 60 + now.minute;
+    final allFinished =
+        todayList.isNotEmpty &&
+        todayList.every((c) => c.phase == CourseLivePhase.finished);
+
+    var showingTomorrow = false;
+    var targetDate = now;
+    if (widgetCfg.showTomorrowAfterFinish) {
+      if (allFinished) {
+        showingTomorrow = true;
+        targetDate = now.add(const Duration(days: 1));
+      } else if (todayList.isEmpty && nowMin >= 20 * 60) {
+        final tomorrow = now.add(const Duration(days: 1));
+        final tomorrowStatus =
+            calcTermStatus(timetable.startDate, timetable.maxWeek, tomorrow);
+        final tomorrowList = coursesForDate(timetable, tomorrow, now: now);
+        if (todayStatus.phase == TermPhase.inTerm ||
+            todayStatus.phase == TermPhase.unset ||
+            tomorrowStatus.phase == TermPhase.inTerm ||
+            tomorrowList.isNotEmpty) {
+          showingTomorrow = true;
+          targetDate = tomorrow;
+        }
+      }
+    }
+
+    final targetStatus =
+        calcTermStatus(timetable.startDate, timetable.maxWeek, targetDate);
+    final allCourses = showingTomorrow
+        ? coursesForDate(timetable, targetDate, now: now)
+        : todayList;
+    final visibleCourses =
+        !showingTomorrow && widgetCfg.hideFinishedToday && allCourses.isNotEmpty
+        ? allCourses
+            .where((c) => c.phase != CourseLivePhase.finished)
+            .toList()
+        : allCourses;
+    final previewItems = visibleCourses.take(3).toList();
+
+    final dateTitle = showingTomorrow
+        ? '明日 · ${targetDate.month}/${targetDate.day} 周${kWeekdayShort[targetDate.weekday - 1]}'
+        : '${targetDate.month}/${targetDate.day} 周${kWeekdayShort[targetDate.weekday - 1]}';
+    final badgeText = switch (targetStatus.phase) {
+      TermPhase.inTerm => '第${targetStatus.week}周',
+      TermPhase.beforeTerm => '未开学',
+      TermPhase.afterTerm => '已结课',
+      TermPhase.unset => timetable.termName,
+    };
+    final countHint = allCourses.isEmpty
+        ? (targetStatus.phase == TermPhase.beforeTerm
+              ? '${targetStatus.daysUntilStart}天'
+              : targetStatus.phase == TermPhase.afterTerm
+              ? '结课'
+              : '无课')
+        : visibleCourses.isEmpty
+        ? '已结束'
+        : (!showingTomorrow && visibleCourses.length < allCourses.length
+              ? '余 ${visibleCourses.length} 节'
+              : '${allCourses.length} 节');
+    final emptyText = !showingTomorrow &&
+            targetStatus.phase == TermPhase.beforeTerm
+        ? '距开学还有 ${targetStatus.daysUntilStart} 天'
+        : targetStatus.phase == TermPhase.afterTerm
+        ? '本学期已结束'
+        : showingTomorrow
+        ? '明天暂无课程'
+        : allCourses.isNotEmpty && visibleCourses.isEmpty
+        ? '今日课程已结束'
+        : '今日无课';
 
     return ClipRSuperellipse(
       borderRadius: AppRadius.all(22),
@@ -646,7 +718,7 @@ class _TodayWidgetPreview extends StatelessWidget {
             child: DecoratedBox(
               decoration: ShapeDecoration(
                 color: (dark ? const Color(0xFF121622) : const Color(0xFFFFFFFF))
-                    .withValues(alpha: glassAlpha),
+                    .withValues(alpha: widgetCfg.glassAlpha),
                 shape: RoundedSuperellipseBorder(
                   borderRadius: AppRadius.all(16),
                   side: BorderSide(
@@ -665,7 +737,7 @@ class _TodayWidgetPreview extends StatelessWidget {
                     Row(
                       children: [
                         Text(
-                          '${now.month}/${now.day} 周${kWeekdayShort[now.weekday - 1]}',
+                          dateTitle,
                           style: AppTextStyle.caption1
                               .of(context, emphasized: true)
                               .copyWith(
@@ -677,18 +749,21 @@ class _TodayWidgetPreview extends StatelessWidget {
                         ),
                         const SizedBox(width: 6),
                         PillBadge(
-                          label: currentWeek > 0
-                              ? '第$currentWeek周'
-                              : timetable.termName,
+                          label: badgeText,
                           backgroundColor: cs.primaryContainer,
                           foregroundColor: cs.onPrimaryContainer,
                         ),
                         const Spacer(),
                         Text(
-                          '${todayList.length} 节',
+                          countHint,
                           style: AppTextStyle.caption2
                               .of(context, emphasized: true)
-                              .copyWith(color: cs.onSurfaceVariant),
+                              .copyWith(
+                                color: cs.onSurfaceVariant,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                         ),
                       ],
                     ),
@@ -697,7 +772,7 @@ class _TodayWidgetPreview extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         child: Text(
-                          '今日无课',
+                          emptyText,
                           textAlign: TextAlign.center,
                           style: AppTextStyle.caption1
                               .of(context)
@@ -706,42 +781,52 @@ class _TodayWidgetPreview extends StatelessWidget {
                       )
                     else
                       for (final occ in previewItems)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Row(
-                            children: [
-                              Container(
-                                width: 3.5,
-                                height: 22,
-                                decoration: BoxDecoration(
-                                  color: occ.course.accentColor,
-                                  borderRadius: BorderRadius.circular(3),
+                        Opacity(
+                          opacity:
+                              !showingTomorrow &&
+                                  occ.phase == CourseLivePhase.finished
+                              ? 0.52
+                              : 1.0,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 3.5,
+                                  height: 22,
+                                  decoration: BoxDecoration(
+                                    color: occ.course.accentColor,
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  occ.course.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppTextStyle.caption1
-                                      .of(context, emphasized: true)
-                                      .copyWith(color: cs.onSurface),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    occ.course.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTextStyle.caption1
+                                        .of(context, emphasized: true)
+                                        .copyWith(color: cs.onSurface),
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '${occ.startTime} ${occ.course.room}',
-                                style: AppTextStyle.caption2
-                                    .of(context)
-                                    .copyWith(
-                                      color: cs.onSurfaceVariant,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                    ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Text(
+                                  widgetCfg.showRoom &&
+                                          occ.course.room.isNotEmpty
+                                      ? '${occ.startTime} ${occ.course.room}'
+                                      : occ.startTime,
+                                  style: AppTextStyle.caption2
+                                      .of(context)
+                                      .copyWith(
+                                        color: cs.onSurfaceVariant,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                   ],

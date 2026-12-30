@@ -286,6 +286,134 @@ void main() {
       expect(status.ignoringBatteryOptimizations, isFalse);
       expect(status.scheduledCount, 6);
     });
+
+    test('Vacation term phase, customWeeks, and dateOverrides work and round-trip cleanly', () {
+      const timetable = Timetable(
+        id: 't2',
+        termName: '2026 秋',
+        startDate: '2026-09-07', // Mon of Week 1
+        maxWeek: 16,
+        nodes: kDefaultNodes,
+        items: [
+          CourseItem(
+            id: 1,
+            name: '分段实验',
+            day: 1,
+            startNode: 1,
+            step: 2,
+            startWeek: 1,
+            endWeek: 10,
+            customWeeks: [1, 2, 4, 8, 9, 10],
+          ),
+          CourseItem(
+            id: 2,
+            name: '周三研讨',
+            day: 3,
+            startNode: 5,
+            step: 2,
+            startWeek: 1,
+            endWeek: 16,
+          ),
+        ],
+        dateOverrides: {
+          '2026-09-07': ScheduleDateOverride(isHolidayOff: true, label: '开学典礼'),
+          '2026-09-12': ScheduleDateOverride(remapToWeekday: 3, label: '周六补周三'),
+        },
+      );
+
+      // Before term -> vacation returns empty courses & daysUntilStart
+      final beforeStatus = calcTermStatus(
+        timetable.startDate,
+        timetable.maxWeek,
+        DateTime(2026, 9, 4),
+      );
+      expect(beforeStatus.phase, TermPhase.beforeTerm);
+      expect(beforeStatus.daysUntilStart, 3);
+      expect(coursesForDate(timetable, DateTime(2026, 9, 4)), isEmpty);
+
+      // After term -> vacation returns empty courses
+      final afterStatus = calcTermStatus(
+        timetable.startDate,
+        timetable.maxWeek,
+        DateTime(2027, 1, 15),
+      );
+      expect(afterStatus.phase, TermPhase.afterTerm);
+      expect(coursesForDate(timetable, DateTime(2027, 1, 15)), isEmpty);
+
+      // Non-contiguous customWeeks
+      expect(isCourseActiveInWeek(timetable.items.first, 2), isTrue);
+      expect(isCourseActiveInWeek(timetable.items.first, 3), isFalse);
+      expect(isCourseActiveInWeek(timetable.items.first, 8), isTrue);
+      expect(formatCustomWeeksCompact([1, 2, 4, 8, 9, 10]), '1-2, 4, 8-10周');
+
+      // Holiday off clears courses on 2026-09-07
+      expect(coursesForDate(timetable, DateTime(2026, 9, 7)), isEmpty);
+
+      // Saturday 2026-09-12 remapped to Wednesday's courses
+      final satCourses = coursesForDate(timetable, DateTime(2026, 9, 12));
+      expect(satCourses.length, 1);
+      expect(satCourses.single.course.name, '周三研讨');
+
+      // JSON export/import preserves customWeeks & dateOverrides
+      final imported = parseScheduleImport(exportToJsonFormat(timetable));
+      expect(imported.items.first.customWeeks, [1, 2, 4, 8, 9, 10]);
+      expect(imported.dateOverrides['2026-09-07']?.isHolidayOff, isTrue);
+      expect(imported.dateOverrides['2026-09-12']?.remapToWeekday, 3);
+
+      // WidgetSettings & NativeLaunchAction serialization
+      final wsJson = const WidgetSettings(hideFinishedToday: false)
+          .toJson(accentColorArgb: 0xFF8B5CF6);
+      expect(wsJson['hide_finished_today'], isFalse);
+      expect(wsJson['accent_color'], 0xFF8B5CF6);
+      final action = NativeLaunchAction.fromMap({'openTab': 1, 'courseId': 2});
+      expect(action?.openTab, 1);
+      expect(action?.courseId, 2);
+    });
+
+    test('OTA mirror ordering, sticky failover, SHA-256 digest, and APK header checks work', () {
+      final apiMirrors = buildApiCandidateNodes(
+        route: OtaDownloadRoute.mirror,
+        stickyMirrorId: 'hk',
+      );
+      expect(apiMirrors.first.id, 'hk');
+      expect(apiMirrors.last.isDirect, isTrue);
+      expect(apiMirrors.any((n) => !n.supportsApi), isFalse);
+
+      final directFirst = buildDownloadCandidateNodes(
+        route: OtaDownloadRoute.direct,
+        stickyMirrorId: 'cdn',
+      );
+      expect(directFirst.first.isDirect, isTrue);
+      expect(directFirst[1].id, 'cdn');
+      expect(
+        directFirst[1].rewriteUrl('https://github.com/a/b.apk'),
+        'https://cdn.gh-proxy.com/https://github.com/a/b.apk',
+      );
+
+      const sampleHash =
+          'faa4b91f6da6a7f0baa6cf4223ffd347957fe2ec9580dedd7d41971c51a79f5f';
+      expect(parseSha256Digest('sha256:$sampleHash'), sampleHash);
+      expect(parseSha256Digest('invalid'), isNull);
+
+      expect(isValidApkMagicHeader([0x50, 0x4B, 0x03, 0x04]), isTrue);
+      expect(isValidApkMagicHeader([0x3C, 0x21, 0x44, 0x4F]), isFalse); // <!DO
+
+      final parsed = OtaRelease.fromGitHubJson({
+        'tag_name': 'v1.2.0',
+        'name': 'OpenWakeUp v1.2.0',
+        'html_url': 'https://github.com/AUXUWA/OpenWakeUp/releases/tag/v1.2.0',
+        'assets': [
+          {
+            'name': 'OpenWakeUp-v1.2.0+8.apk',
+            'browser_download_url':
+                'https://github.com/AUXUWA/OpenWakeUp/releases/download/v1.2.0/OpenWakeUp-v1.2.0+8.apk',
+            'size': 24000000,
+            'digest': 'sha256:$sampleHash',
+          },
+        ],
+      });
+      expect(parsed?.apkSha256, sampleHash);
+    });
   });
 
   testWidgets('OpenWakeUp renders liquid glass timetable and switches tabs', (

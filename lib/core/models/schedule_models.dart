@@ -118,6 +118,7 @@ class CourseItem {
     this.startWeek = 1,
     this.endWeek = 16,
     this.weekType = 0, // 0: all, 1: odd, 2: even
+    this.customWeeks = const [],
     this.colorIdx = 0,
     this.customStart = '',
     this.customEnd = '',
@@ -135,6 +136,7 @@ class CourseItem {
   final int startWeek;
   final int endWeek;
   final int weekType;
+  final List<int> customWeeks; // non-empty overrides startWeek/endWeek/weekType
   final int colorIdx;
   final String customStart;
   final String customEnd;
@@ -143,13 +145,18 @@ class CourseItem {
 
   int get endNode => startNode + step - 1;
 
+  bool get hasCustomWeeks => customWeeks.isNotEmpty;
+
   Color get accentColor => kCoursePalette[colorIdx % kCoursePalette.length];
 
-  String get weekTypeLabel => switch (weekType) {
-    1 => '单周',
-    2 => '双周',
-    _ => '全周',
-  };
+  String get weekTypeLabel {
+    if (customWeeks.isNotEmpty) return formatCustomWeeksCompact(customWeeks);
+    return switch (weekType) {
+      1 => '单周',
+      2 => '双周',
+      _ => '全周',
+    };
+  }
 
   CourseItem copyWith({
     int? id,
@@ -162,6 +169,7 @@ class CourseItem {
     int? startWeek,
     int? endWeek,
     int? weekType,
+    List<int>? customWeeks,
     int? colorIdx,
     String? customStart,
     String? customEnd,
@@ -179,6 +187,7 @@ class CourseItem {
       startWeek: startWeek ?? this.startWeek,
       endWeek: endWeek ?? this.endWeek,
       weekType: weekType ?? this.weekType,
+      customWeeks: customWeeks ?? this.customWeeks,
       colorIdx: colorIdx ?? this.colorIdx,
       customStart: customStart ?? this.customStart,
       customEnd: customEnd ?? this.customEnd,
@@ -188,6 +197,16 @@ class CourseItem {
   }
 
   factory CourseItem.fromJson(Map<String, dynamic> j) {
+    final rawCustom = j['custom_weeks'] ?? j['customWeeks'];
+    final parsedCustom = rawCustom is List
+        ? (rawCustom
+              .whereType<num>()
+              .map((n) => n.toInt())
+              .where((w) => w >= 1 && w <= kMaxWeeks)
+              .toSet()
+              .toList()
+            ..sort())
+        : const <int>[];
     return CourseItem(
       id: (j['id'] as num?)?.toInt() ?? 0,
       name: (j['name'] ?? '').toString(),
@@ -199,6 +218,7 @@ class CourseItem {
       startWeek: ((j['start_week'] ?? j['startWeek']) as num?)?.toInt() ?? 1,
       endWeek: ((j['end_week'] ?? j['endWeek']) as num?)?.toInt() ?? 16,
       weekType: ((j['week_type'] ?? j['weekType']) as num?)?.toInt() ?? 0,
+      customWeeks: parsedCustom,
       colorIdx: ((j['color_idx'] ?? j['colorIdx']) as num?)?.toInt() ?? 0,
       customStart: (j['custom_start'] ?? j['customStart'] ?? '').toString(),
       customEnd: (j['custom_end'] ?? j['customEnd'] ?? '').toString(),
@@ -218,11 +238,47 @@ class CourseItem {
     'start_week': startWeek,
     'end_week': endWeek,
     'week_type': weekType,
+    if (customWeeks.isNotEmpty) 'custom_weeks': customWeeks,
     'color_idx': colorIdx,
     'custom_start': customStart,
     'custom_end': customEnd,
     'note': note,
     'reminder_enabled': reminderEnabled,
+  };
+}
+
+/// Single-day schedule override for holidays (no classes) or make-up days
+/// (e.g. Saturday following Wednesday's timetable).
+@immutable
+class ScheduleDateOverride {
+  const ScheduleDateOverride({
+    this.isHolidayOff = false,
+    this.remapToWeekday,
+    this.remapToWeek,
+    this.label = '',
+  });
+
+  final bool isHolidayOff;
+  final int? remapToWeekday; // 1=Mon..7=Sun
+  final int? remapToWeek; // optional 1..maxWeek override
+  final String label;
+
+  factory ScheduleDateOverride.fromJson(Map<String, dynamic> j) {
+    final rawDay = (j['remap_to_weekday'] ?? j['remapToWeekday']) as num?;
+    final rawWeek = (j['remap_to_week'] ?? j['remapToWeek']) as num?;
+    return ScheduleDateOverride(
+      isHolidayOff: j['is_holiday_off'] == true || j['isHolidayOff'] == true,
+      remapToWeekday: rawDay?.toInt().clamp(1, 7),
+      remapToWeek: rawWeek?.toInt().clamp(1, kMaxWeeks),
+      label: (j['label'] ?? '').toString().trim(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'is_holiday_off': isHolidayOff,
+    if (remapToWeekday != null) 'remap_to_weekday': remapToWeekday,
+    if (remapToWeek != null) 'remap_to_week': remapToWeek,
+    if (label.isNotEmpty) 'label': label,
   };
 }
 
@@ -240,6 +296,7 @@ class Timetable {
     this.slotHeight = 56.0,
     required this.nodes,
     required this.items,
+    this.dateOverrides = const {},
   });
 
   final String id;
@@ -253,6 +310,7 @@ class Timetable {
   final double slotHeight;
   final List<ScheduleNode> nodes;
   final List<CourseItem> items;
+  final Map<String, ScheduleDateOverride> dateOverrides;
 
   Timetable copyWith({
     String? id,
@@ -266,6 +324,7 @@ class Timetable {
     double? slotHeight,
     List<ScheduleNode>? nodes,
     List<CourseItem>? items,
+    Map<String, ScheduleDateOverride>? dateOverrides,
   }) {
     return Timetable(
       id: id ?? this.id,
@@ -279,12 +338,25 @@ class Timetable {
       slotHeight: slotHeight ?? this.slotHeight,
       nodes: nodes ?? this.nodes,
       items: items ?? this.items,
+      dateOverrides: dateOverrides ?? this.dateOverrides,
     );
   }
 
   factory Timetable.fromJson(Map<String, dynamic> j) {
     final rawNodes = j['nodes'] is List ? j['nodes'] as List : const [];
     final rawItems = j['items'] is List ? j['items'] as List : const [];
+    final rawOverrides = j['date_overrides'];
+    final parsedOverrides = <String, ScheduleDateOverride>{};
+    if (rawOverrides is Map) {
+      for (final entry in rawOverrides.entries) {
+        final normKey = normalizeDateStr(entry.key.toString());
+        if (normKey.isNotEmpty && entry.value is Map) {
+          parsedOverrides[normKey] = ScheduleDateOverride.fromJson(
+            Map<String, dynamic>.from(entry.value as Map),
+          );
+        }
+      }
+    }
     final parsedNodes = [
       for (var i = 0; i < rawNodes.length; i++)
         if (rawNodes[i] is Map)
@@ -315,6 +387,7 @@ class Timetable {
           .whereType<Map>()
           .map((m) => CourseItem.fromJson(Map<String, dynamic>.from(m)))
           .toList(),
+      dateOverrides: parsedOverrides,
     );
   }
 
@@ -330,6 +403,10 @@ class Timetable {
     'slot_height': slotHeight,
     'nodes': nodes.map((e) => e.toJson()).toList(),
     'items': items.map((e) => e.toJson()).toList(),
+    if (dateOverrides.isNotEmpty)
+      'date_overrides': {
+        for (final e in dateOverrides.entries) e.key: e.value.toJson(),
+      },
   };
 }
 
@@ -480,6 +557,7 @@ class WidgetSettings {
   const WidgetSettings({
     this.glassAlpha = 0.84,
     this.showTomorrowAfterFinish = true,
+    this.hideFinishedToday = true,
     this.weekWidgetShowWeekend = false,
     this.showRoom = true,
     this.showTeacher = false,
@@ -487,6 +565,7 @@ class WidgetSettings {
 
   final double glassAlpha; // 0.35..1.0
   final bool showTomorrowAfterFinish;
+  final bool hideFinishedToday;
   final bool weekWidgetShowWeekend;
   final bool showRoom;
   final bool showTeacher;
@@ -494,6 +573,7 @@ class WidgetSettings {
   WidgetSettings copyWith({
     double? glassAlpha,
     bool? showTomorrowAfterFinish,
+    bool? hideFinishedToday,
     bool? weekWidgetShowWeekend,
     bool? showRoom,
     bool? showTeacher,
@@ -501,6 +581,7 @@ class WidgetSettings {
     glassAlpha: glassAlpha ?? this.glassAlpha,
     showTomorrowAfterFinish:
         showTomorrowAfterFinish ?? this.showTomorrowAfterFinish,
+    hideFinishedToday: hideFinishedToday ?? this.hideFinishedToday,
     weekWidgetShowWeekend: weekWidgetShowWeekend ?? this.weekWidgetShowWeekend,
     showRoom: showRoom ?? this.showRoom,
     showTeacher: showTeacher ?? this.showTeacher,
@@ -509,18 +590,83 @@ class WidgetSettings {
   factory WidgetSettings.fromJson(Map<String, dynamic> j) => WidgetSettings(
     glassAlpha: ((j['glass_alpha'] as num?)?.toDouble() ?? 0.84).clamp(0.35, 1.0),
     showTomorrowAfterFinish: j['show_tomorrow_after_finish'] != false,
+    hideFinishedToday: j['hide_finished_today'] != false,
     weekWidgetShowWeekend: j['week_widget_show_weekend'] == true,
     showRoom: j['show_room'] != false,
     showTeacher: j['show_teacher'] == true,
   );
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toJson({int? accentColorArgb}) => {
     'glass_alpha': glassAlpha,
     'show_tomorrow_after_finish': showTomorrowAfterFinish,
+    'hide_finished_today': hideFinishedToday,
     'week_widget_show_weekend': weekWidgetShowWeekend,
     'show_room': showRoom,
     'show_teacher': showTeacher,
+    'accent_color': ?accentColorArgb,
   };
+}
+
+/// Formats sorted week numbers into compact ranges like `1-4, 7-12, 15周`.
+String formatCustomWeeksCompact(List<int> weeks) {
+  if (weeks.isEmpty) return '';
+  final sorted = weeks.toSet().toList()..sort();
+  final parts = <String>[];
+  var runStart = sorted.first;
+  var prev = sorted.first;
+  for (var i = 1; i < sorted.length; i++) {
+    final cur = sorted[i];
+    if (cur == prev + 1) {
+      prev = cur;
+    } else {
+      parts.add(runStart == prev ? '$runStart' : '$runStart-$prev');
+      runStart = cur;
+      prev = cur;
+    }
+  }
+  parts.add(runStart == prev ? '$runStart' : '$runStart-$prev');
+  return '${parts.join(', ')}周';
+}
+
+enum TermPhase { beforeTerm, inTerm, afterTerm, unset }
+
+@immutable
+class TermStatus {
+  const TermStatus({
+    required this.phase,
+    required this.week,
+    this.daysUntilStart = 0,
+  });
+
+  final TermPhase phase;
+  final int week; // 1..maxWeek when inTerm, otherwise 0
+  final int daysUntilStart; // > 0 when beforeTerm
+}
+
+TermStatus calcTermStatus(String startDate, int maxWeek, [DateTime? now]) {
+  final start = parseDateStr(startDate);
+  if (start == null) {
+    return const TermStatus(phase: TermPhase.unset, week: 0);
+  }
+  final termMon = mondayOfWeek(start);
+  final ref = now ?? DateTime.now();
+  final refUtc = DateTime.utc(ref.year, ref.month, ref.day);
+  final monUtc = DateTime.utc(termMon.year, termMon.month, termMon.day);
+  final startUtc = DateTime.utc(start.year, start.month, start.day);
+  final diffFromMon = refUtc.difference(monUtc).inDays;
+  if (diffFromMon < 0) {
+    final daysUntil = startUtc.difference(refUtc).inDays;
+    return TermStatus(
+      phase: TermPhase.beforeTerm,
+      week: 0,
+      daysUntilStart: daysUntil > 0 ? daysUntil : -diffFromMon,
+    );
+  }
+  final week = diffFromMon ~/ 7 + 1;
+  if (week > math.max(1, maxWeek)) {
+    return const TermStatus(phase: TermPhase.afterTerm, week: 0);
+  }
+  return TermStatus(phase: TermPhase.inTerm, week: week);
 }
 
 // ---- Schedule Time & Week Calculations ----
@@ -603,6 +749,9 @@ DateTime? weekMondayFor(Timetable timetable, int week) {
 
 bool isCourseActiveInWeek(CourseItem item, int week) {
   if (week <= 0) return true;
+  if (item.customWeeks.isNotEmpty) {
+    return item.customWeeks.contains(week);
+  }
   if (week < item.startWeek || week > item.endWeek) return false;
   if (item.weekType == 1 && week % 2 == 0) return false;
   if (item.weekType == 2 && week % 2 == 1) return false;
@@ -655,9 +804,22 @@ List<ResolvedCourseOccurrence> coursesForDate(
   DateTime? now,
 }) {
   final ref = now ?? DateTime.now();
-  final week = calcCurrentWeek(timetable.startDate, timetable.maxWeek, date);
-  final effectiveWeek = week > 0 ? week : 1;
-  final weekday = date.weekday; // 1..7
+  final dateKey = formatDateStr(date);
+  final override = timetable.dateOverrides[dateKey];
+  if (override != null && override.isHolidayOff) {
+    return const [];
+  }
+
+  final termStatus = calcTermStatus(timetable.startDate, timetable.maxWeek, date);
+  if (override == null &&
+      (termStatus.phase == TermPhase.beforeTerm ||
+          termStatus.phase == TermPhase.afterTerm)) {
+    return const [];
+  }
+
+  final effectiveWeek =
+      override?.remapToWeek ?? (termStatus.week > 0 ? termStatus.week : 1);
+  final weekday = override?.remapToWeekday ?? date.weekday; // 1..7
   final isToday =
       date.year == ref.year && date.month == ref.month && date.day == ref.day;
   final isPastDay = DateTime(date.year, date.month, date.day)

@@ -17,6 +17,10 @@ object NotificationHelper {
     const val CHANNEL_REMINDER = "openwakeup_class_reminder"
     const val CHANNEL_BRIEF = "openwakeup_daily_brief"
     const val CHANNEL_ONGOING = "openwakeup_ongoing_status"
+
+    const val EXTRA_OPEN_TAB = "extra_open_tab"
+    const val EXTRA_COURSE_ID = "extra_course_id"
+
     private const val ONGOING_NOTIFICATION_ID = 9001
     private const val DAILY_BRIEF_NOTIFICATION_ID = 9002
     private const val TEST_NOTIFICATION_ID = 9003
@@ -77,9 +81,18 @@ object NotificationHelper {
         return channel.importance != NotificationManager.IMPORTANCE_NONE
     }
 
-    private fun launchAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
+    fun launchAppPendingIntent(
+        context: Context,
+        requestCode: Int,
+        openTab: Int = 1,
+        courseId: Int = -1
+    ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_TAB, openTab)
+            if (courseId > 0) {
+                putExtra(EXTRA_COURSE_ID, courseId)
+            }
         }
         return PendingIntent.getActivity(
             context,
@@ -93,7 +106,8 @@ object NotificationHelper {
         context: Context,
         notificationId: Int,
         title: String,
-        body: String
+        body: String,
+        courseId: Int = -1
     ) {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -109,7 +123,14 @@ object NotificationHelper {
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setAutoCancel(true)
-            .setContentIntent(launchAppPendingIntent(context, notificationId))
+            .setContentIntent(
+                launchAppPendingIntent(
+                    context = context,
+                    requestCode = notificationId,
+                    openTab = 1,
+                    courseId = courseId
+                )
+            )
             .build()
         NotificationManagerCompat.from(context).notify(notificationId, notification)
     }
@@ -126,6 +147,21 @@ object NotificationHelper {
         val targetDate = (now.clone() as Calendar).apply {
             if (isEvening) add(Calendar.DAY_OF_YEAR, 1)
         }
+
+        // Skip sending daily briefs during holiday / outside active term unless overridden.
+        val override = timetable.dateOverrides[ScheduleStoreNative.formatDateStr(targetDate)]
+        val termStatus = ScheduleStoreNative.calcTermStatus(
+            timetable.startDate,
+            timetable.maxWeek,
+            targetDate
+        )
+        if (override == null &&
+            (termStatus.phase == NativeTermPhase.BEFORE_TERM ||
+                termStatus.phase == NativeTermPhase.AFTER_TERM)
+        ) {
+            return
+        }
+
         val list = ScheduleStoreNative.coursesForDate(timetable, targetDate)
         val dayPrefix = if (isEvening) "明天" else "今天"
         val title = if (list.isEmpty()) {
@@ -147,9 +183,24 @@ object NotificationHelper {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-            .setContentIntent(launchAppPendingIntent(context, DAILY_BRIEF_NOTIFICATION_ID))
+            .setContentIntent(
+                launchAppPendingIntent(
+                    context = context,
+                    requestCode = DAILY_BRIEF_NOTIFICATION_ID,
+                    openTab = 1
+                )
+            )
             .build()
         NotificationManagerCompat.from(context).notify(DAILY_BRIEF_NOTIFICATION_ID, notification)
+    }
+
+    private fun millisAtMinuteOfDay(base: Calendar, minuteOfDay: Int): Long {
+        return (base.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, (minuteOfDay / 60).coerceIn(0, 23))
+            set(Calendar.MINUTE, (minuteOfDay % 60).coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
     }
 
     fun updateOngoingNotification(context: Context) {
@@ -171,36 +222,87 @@ object NotificationHelper {
         val todayList = ScheduleStoreNative.coursesForDate(timetable, now)
         val ongoing = todayList.firstOrNull { nowMin in it.startMin until it.endMin }
         val next = todayList.firstOrNull { nowMin < it.startMin }
-        val week = ScheduleStoreNative.calcCurrentWeek(timetable.startDate, timetable.maxWeek, now)
-        val weekTag = if (week > 0) "第${week}周" else timetable.termName
-
-        val (title, body) = when {
-            ongoing != null -> {
-                val room = if (ongoing.course.room.isNotBlank()) " @${ongoing.course.room}" else ""
-                "正在上课 · ${ongoing.course.name}" to
-                    "${ongoing.startTime}–${ongoing.endTime}$room · 距下课 ${ongoing.endMin - nowMin} 分钟"
-            }
-            next != null -> {
-                val room = if (next.course.room.isNotBlank()) " @${next.course.room}" else ""
-                "下节 · ${next.course.name}" to
-                    "${next.startTime}–${next.endTime}$room · $weekTag"
-            }
-            else -> {
-                "OpenWakeUp · $weekTag" to "今日课程已全部结束"
-            }
+        val termStatus = ScheduleStoreNative.calcTermStatus(
+            timetable.startDate,
+            timetable.maxWeek,
+            now
+        )
+        val weekTag = when (termStatus.phase) {
+            NativeTermPhase.IN_TERM -> "第${termStatus.week}周"
+            NativeTermPhase.BEFORE_TERM -> "未开学"
+            NativeTermPhase.AFTER_TERM -> "已结课"
+            NativeTermPhase.UNSET -> timetable.termName
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ONGOING)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING)
             .setSmallIcon(R.drawable.ic_stat_openwakeup)
-            .setContentTitle(title)
-            .setContentText(body)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(launchAppPendingIntent(context, ONGOING_NOTIFICATION_ID))
-            .build()
-        nm.notify(ONGOING_NOTIFICATION_ID, notification)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(
+                launchAppPendingIntent(
+                    context = context,
+                    requestCode = ONGOING_NOTIFICATION_ID,
+                    openTab = 1,
+                    courseId = ongoing?.course?.id ?: next?.course?.id ?: -1
+                )
+            )
+
+        when {
+            ongoing != null -> {
+                val room = if (ongoing.course.room.isNotBlank()) " @${ongoing.course.room}" else ""
+                val endMillis = millisAtMinuteOfDay(now, ongoing.endMin)
+                builder
+                    .setContentTitle("正在上课 · ${ongoing.course.name}")
+                    .setContentText("${ongoing.startTime}–${ongoing.endTime}$room · $weekTag")
+                    .setWhen(endMillis)
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    builder.setChronometerCountDown(true)
+                }
+            }
+            next != null -> {
+                val room = if (next.course.room.isNotBlank()) " @${next.course.room}" else ""
+                builder
+                    .setContentTitle("下节 · ${next.course.name}")
+                    .setContentText("${next.startTime}–${next.endTime}$room · $weekTag")
+                if (next.startMin - nowMin <= 120) {
+                    val startMillis = millisAtMinuteOfDay(now, next.startMin)
+                    builder
+                        .setWhen(startMillis)
+                        .setShowWhen(true)
+                        .setUsesChronometer(true)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        builder.setChronometerCountDown(true)
+                    }
+                } else {
+                    builder.setShowWhen(false)
+                }
+            }
+            termStatus.phase == NativeTermPhase.BEFORE_TERM -> {
+                builder
+                    .setContentTitle("OpenWakeUp · 未开学")
+                    .setContentText("距开学还有 ${termStatus.daysUntilStart} 天")
+                    .setShowWhen(false)
+            }
+            termStatus.phase == NativeTermPhase.AFTER_TERM -> {
+                builder
+                    .setContentTitle("OpenWakeUp · ${timetable.termName}")
+                    .setContentText("本学期已结束")
+                    .setShowWhen(false)
+            }
+            else -> {
+                builder
+                    .setContentTitle("OpenWakeUp · $weekTag")
+                    .setContentText("今日课程已全部结束")
+                    .setShowWhen(false)
+            }
+        }
+
+        nm.notify(ONGOING_NOTIFICATION_ID, builder.build())
     }
 
     fun sendTestNotification(context: Context, title: String, body: String): Boolean {

@@ -15,7 +15,7 @@ class AppVersionInfo {
   final String versionName;
   final int versionCode;
 
-  static const fallback = AppVersionInfo(versionName: '1.1.3', versionCode: 7);
+  static const fallback = AppVersionInfo(versionName: '1.2.0', versionCode: 8);
 
   factory AppVersionInfo.fromMap(Map<Object?, Object?> map) => AppVersionInfo(
     versionName: (map['versionName'] as String?)?.trim().isNotEmpty == true
@@ -30,6 +30,45 @@ enum ApkInstallResult { launched, permissionRequired, failed }
 enum NotificationPermissionResult { granted, denied, settingsOpened }
 
 enum WidgetPinResult { requested, unsupported, failed }
+
+@immutable
+class PickedScheduleFile {
+  const PickedScheduleFile({required this.name, required this.content});
+
+  final String name;
+  final String content;
+}
+
+@immutable
+class NativeLaunchAction {
+  const NativeLaunchAction({
+    this.openTab,
+    this.courseId,
+    this.importName,
+    this.importText,
+  });
+
+  final int? openTab;
+  final int? courseId;
+  final String? importName;
+  final String? importText;
+
+  bool get isEmpty =>
+      openTab == null &&
+      courseId == null &&
+      (importText == null || importText!.isEmpty);
+
+  static NativeLaunchAction? fromMap(Map<Object?, Object?>? map) {
+    if (map == null || map.isEmpty) return null;
+    final action = NativeLaunchAction(
+      openTab: (map['openTab'] as num?)?.toInt(),
+      courseId: (map['courseId'] as num?)?.toInt(),
+      importName: map['importName']?.toString(),
+      importText: map['importText']?.toString(),
+    );
+    return action.isEmpty ? null : action;
+  }
+}
 
 @immutable
 class NativeSyncStatus {
@@ -97,13 +136,16 @@ class AndroidBridge {
     required Timetable timetable,
     required ReminderSettings reminder,
     required WidgetSettings widgetSettings,
+    int? accentColorArgb,
   }) async {
     if (!isSupported) return NativeSyncStatus.fallback;
     try {
       final res = await _channel.invokeMapMethod<Object?, Object?>('syncAll', {
         'timetableJson': jsonEncode(timetable.toJson()),
         'reminderJson': jsonEncode(reminder.toJson()),
-        'widgetJson': jsonEncode(widgetSettings.toJson()),
+        'widgetJson': jsonEncode(
+          widgetSettings.toJson(accentColorArgb: accentColorArgb),
+        ),
       });
       return res == null
           ? NativeSyncStatus.fallback
@@ -111,6 +153,52 @@ class AndroidBridge {
     } catch (_) {
       return NativeSyncStatus.fallback;
     }
+  }
+
+  Future<PickedScheduleFile?> pickScheduleFile() async {
+    if (!isSupported) return null;
+    try {
+      final res = await _channel.invokeMapMethod<Object?, Object?>(
+        'pickScheduleFile',
+      );
+      if (res == null) return null;
+      final content = (res['content'] ?? '').toString();
+      if (content.trim().isEmpty) return null;
+      return PickedScheduleFile(
+        name: (res['name'] ?? 'schedule').toString(),
+        content: content,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<NativeLaunchAction?> getInitialLaunchAction() async {
+    if (!isSupported) return null;
+    try {
+      final res = await _channel.invokeMapMethod<Object?, Object?>(
+        'getInitialLaunchAction',
+      );
+      return NativeLaunchAction.fromMap(res);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void setLaunchActionHandler(void Function(NativeLaunchAction action)? handler) {
+    if (!isSupported) return;
+    if (handler == null) {
+      _channel.setMethodCallHandler(null);
+      return;
+    }
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onLaunchAction' && call.arguments is Map) {
+        final action = NativeLaunchAction.fromMap(
+          Map<Object?, Object?>.from(call.arguments as Map),
+        );
+        if (action != null) handler(action);
+      }
+    });
   }
 
   Future<NativeSyncStatus> getStatus() async {
@@ -215,6 +303,17 @@ class AndroidBridge {
     if (!isSupported) return null;
     try {
       return await _channel.invokeMethod<String>('getOtaCacheDir');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> sha256File(String filePath) async {
+    if (!isSupported) return null;
+    try {
+      return await _channel.invokeMethod<String>('sha256File', {
+        'path': filePath,
+      });
     } catch (_) {
       return null;
     }

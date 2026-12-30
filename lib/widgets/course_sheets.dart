@@ -320,8 +320,9 @@ void showCourseDetailSheet(
                           bodyCtx,
                           glyph: AppGlyphs.repeat,
                           label: '周次',
-                          value:
-                              '第 ${item.startWeek}–${item.endWeek} 周 · ${item.weekTypeLabel}',
+                          value: item.hasCustomWeeks
+                              ? item.weekTypeLabel
+                              : '第 ${item.startWeek}–${item.endWeek} 周 · ${item.weekTypeLabel}',
                         ),
                         if (item.note.isNotEmpty)
                           _detailRow(
@@ -437,10 +438,21 @@ void showCourseEditorSheet(
   var startWeek = (initial?.startWeek ?? 1).clamp(1, timetable.maxWeek);
   var endWeek = (initial?.endWeek ?? timetable.maxWeek)
       .clamp(startWeek, timetable.maxWeek);
-  var weekType = initial?.weekType ?? 0;
+  var customWeeks = Set<int>.from(initial?.customWeeks ?? const <int>[]);
+  var weekType = customWeeks.isNotEmpty ? 3 : (initial?.weekType ?? 0);
   var colorIdx =
       initial?.colorIdx ?? (timetable.items.length % kCoursePalette.length);
   var reminderEnabled = initial?.reminderEnabled ?? true;
+
+  Set<int> expandCurrentWeeks() {
+    final out = <int>{};
+    for (var w = startWeek; w <= endWeek; w++) {
+      if (weekType == 1 && w.isEven) continue;
+      if (weekType == 2 && w.isOdd) continue;
+      out.add(w);
+    }
+    return out;
+  }
 
   showSheet<void>(
     context: context,
@@ -464,6 +476,14 @@ void showCourseEditorSheet(
                       controller.notify('请填写课程名称', level: BannerLevel.warning);
                       return;
                     }
+                    final isCustom = weekType == 3;
+                    final sortedCustom = isCustom
+                        ? (customWeeks.toList()..sort())
+                        : const <int>[];
+                    if (isCustom && sortedCustom.isEmpty) {
+                      controller.notify('请至少选择一个上课周次', level: BannerLevel.warning);
+                      return;
+                    }
                     final item = CourseItem(
                       id: initial?.id ?? 0,
                       name: name,
@@ -472,9 +492,10 @@ void showCourseEditorSheet(
                       day: day,
                       startNode: startNode,
                       step: (endNode - startNode + 1).clamp(1, kMaxNodes),
-                      startWeek: startWeek,
-                      endWeek: endWeek,
-                      weekType: weekType,
+                      startWeek: isCustom ? sortedCustom.first : startWeek,
+                      endWeek: isCustom ? sortedCustom.last : endWeek,
+                      weekType: isCustom ? 0 : weekType,
+                      customWeeks: sortedCustom,
                       colorIdx: colorIdx,
                       note: noteCtrl.text.trim(),
                       reminderEnabled: reminderEnabled,
@@ -610,46 +631,113 @@ void showCourseEditorSheet(
                 ),
                 const SizedBox(height: 12),
 
-                // Weeks & parity
+                // Weeks & parity (contiguous range or custom non-contiguous set)
                 SectionCard(
                   padding: const EdgeInsets.all(14),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      StepperRow(
-                        label: '起始周',
-                        valueText: '第 $startWeek 周',
-                        canDecrement: startWeek > 1,
-                        canIncrement: startWeek < timetable.maxWeek,
-                        onDecrement: () => setSheetState(() => startWeek--),
-                        onIncrement: () => setSheetState(() {
-                          startWeek++;
-                          if (endWeek < startWeek) endWeek = startWeek;
-                        }),
-                      ),
-                      StepperRow(
-                        label: '结束周',
-                        valueText: '第 $endWeek 周',
-                        canDecrement: endWeek > startWeek,
-                        canIncrement: endWeek < timetable.maxWeek,
-                        onDecrement: () => setSheetState(() => endWeek--),
-                        onIncrement: () => setSheetState(() => endWeek++),
-                      ),
-                      const SizedBox(height: 6),
                       Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.only(bottom: 8),
                         child: SegmentedControl<int>(
                           value: weekType,
                           segments: const [
                             (0, '全周'),
                             (1, '单周'),
                             (2, '双周'),
+                            (3, '自选'),
                           ],
                           onChanged: (v) {
                             HapticFeedback.selectionClick();
-                            setSheetState(() => weekType = v);
+                            setSheetState(() {
+                              if (v == 3 && customWeeks.isEmpty) {
+                                customWeeks = expandCurrentWeeks();
+                              }
+                              weekType = v;
+                            });
                           },
                         ),
+                      ),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 220),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: weekType == 3
+                            ? Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (var w = 1; w <= timetable.maxWeek; w++)
+                                    GestureDetector(
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        setSheetState(() {
+                                          if (!customWeeks.remove(w)) {
+                                            customWeeks.add(w);
+                                          }
+                                        });
+                                      },
+                                      child: AnimatedContainer(
+                                        duration: const Duration(
+                                          milliseconds: 140,
+                                        ),
+                                        width: 42,
+                                        height: 34,
+                                        decoration: ShapeDecoration(
+                                          color: customWeeks.contains(w)
+                                              ? cs.primary
+                                              : ctx.raisedSurfaceLevel.colorOf(
+                                                  cs,
+                                                ),
+                                          shape: AppShape.md,
+                                        ),
+                                        child: Center(
+                                          child: Text(
+                                            '$w',
+                                            style: AppTextStyle.caption1
+                                                .of(ctx, emphasized: true)
+                                                .copyWith(
+                                                  color: customWeeks.contains(w)
+                                                      ? cs.onPrimary
+                                                      : cs.onSurface,
+                                                  fontFeatures: const [
+                                                    FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              )
+                            : Column(
+                                children: [
+                                  StepperRow(
+                                    label: '起始周',
+                                    valueText: '第 $startWeek 周',
+                                    canDecrement: startWeek > 1,
+                                    canIncrement: startWeek < timetable.maxWeek,
+                                    onDecrement: () =>
+                                        setSheetState(() => startWeek--),
+                                    onIncrement: () => setSheetState(() {
+                                      startWeek++;
+                                      if (endWeek < startWeek) {
+                                        endWeek = startWeek;
+                                      }
+                                    }),
+                                  ),
+                                  StepperRow(
+                                    label: '结束周',
+                                    valueText: '第 $endWeek 周',
+                                    canDecrement: endWeek > startWeek,
+                                    canIncrement: endWeek < timetable.maxWeek,
+                                    onDecrement: () =>
+                                        setSheetState(() => endWeek--),
+                                    onIncrement: () =>
+                                        setSheetState(() => endWeek++),
+                                  ),
+                                ],
+                              ),
                       ),
                     ],
                   ),
@@ -1060,8 +1148,9 @@ void showImportExportSheet(
   BuildContext context, {
   required ScheduleController controller,
   String initialTab = 'import',
+  String? initialImportText,
 }) {
-  final importCtrl = TextEditingController();
+  final importCtrl = TextEditingController(text: initialImportText ?? '');
   var mode = initialTab; // import | export
   var importAsNew = true;
   var exportFmt = 'wakeup'; // wakeup | ics | json
@@ -1081,7 +1170,25 @@ void showImportExportSheet(
             child: AppBar(
               title: const Text('导入导出'),
               actions: [
-                if (mode == 'import')
+                if (mode == 'import') ...[
+                  if (controller.isAndroidBridgeSupported) ...[
+                    SmallActionButton(
+                      label: '选文件',
+                      glyph: AppGlyphs.importDoc,
+                      onPressed: () async {
+                        final picked = await controller.pickScheduleFile();
+                        if (picked != null && picked.content.isNotEmpty) {
+                          importCtrl.text = picked.content;
+                          setSheetState(() {});
+                          controller.notify(
+                            '已读取 ${picked.name}',
+                            level: BannerLevel.info,
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 6),
+                  ],
                   SmallActionButton(
                     label: '粘贴',
                     glyph: Glyphs.paste,
@@ -1094,8 +1201,8 @@ void showImportExportSheet(
                         setSheetState(() {});
                       }
                     },
-                  )
-                else
+                  ),
+                ] else
                   SmallActionButton(
                     label: '复制',
                     glyph: Glyphs.copy,
@@ -1437,5 +1544,268 @@ void showNodeTimesEditorSheet(
     for (final c in endCtrls) {
       c.dispose();
     }
+  });
+}
+
+/// Single-day holiday (off) and make-up day (remap weekday) manager sheet.
+void showDateOverridesSheet(
+  BuildContext context, {
+  required ScheduleController controller,
+}) {
+  final today = controller.now;
+  final tomorrow = today.add(const Duration(days: 1));
+  final dateCtrl = TextEditingController(text: formatDateStr(today));
+  final labelCtrl = TextEditingController();
+  var isHolidayOff = true;
+  var remapWeekday = 1;
+
+  showSheet<void>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setSheetState) {
+        final cs = ctx.colorScheme;
+        final overrides = controller.activeTimetable.dateOverrides;
+        final sortedKeys = overrides.keys.toList()..sort();
+
+        return PrismScaffold(
+          bar: const PreferredSize(
+            preferredSize: Size.fromHeight(54),
+            child: AppBar(title: Text('调休与停课')),
+          ),
+          body: Builder(
+            builder: (bodyCtx) => ListView(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                (FloatingBarScope.of(bodyCtx) ?? sheetAppBarHeight) + 10,
+                16,
+                MediaQuery.viewInsetsOf(bodyCtx).bottom + 28,
+              ),
+              children: [
+                SectionCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceTile(
+                              label: '今天',
+                              compact: true,
+                              selected:
+                                  normalizeDateStr(dateCtrl.text) ==
+                                  formatDateStr(today),
+                              onPressed: () => setSheetState(
+                                () => dateCtrl.text = formatDateStr(today),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: ChoiceTile(
+                              label: '明天',
+                              compact: true,
+                              selected:
+                                  normalizeDateStr(dateCtrl.text) ==
+                                  formatDateStr(tomorrow),
+                              onPressed: () => setSheetState(
+                                () => dateCtrl.text = formatDateStr(tomorrow),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: dateCtrl,
+                              decoration: const InputDecoration(
+                                hintText: 'YYYY-MM-DD',
+                              ),
+                              onChanged: (_) => setSheetState(() {}),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: labelCtrl,
+                              decoration: const InputDecoration(hintText: '备注'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      SegmentedControl<bool>(
+                        value: isHolidayOff,
+                        segments: const [
+                          (true, '停课放假'),
+                          (false, '调休补课'),
+                        ],
+                        onChanged: (v) {
+                          HapticFeedback.selectionClick();
+                          setSheetState(() => isHolidayOff = v);
+                        },
+                      ),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.topCenter,
+                        child: isHolidayOff
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Row(
+                                  children: [
+                                    for (var d = 1; d <= 7; d++)
+                                      Expanded(
+                                        child: Padding(
+                                          padding: EdgeInsets.only(
+                                            right: d < 7 ? 5 : 0,
+                                          ),
+                                          child: GestureDetector(
+                                            onTap: () {
+                                              HapticFeedback.selectionClick();
+                                              setSheetState(
+                                                () => remapWeekday = d,
+                                              );
+                                            },
+                                            child: AnimatedContainer(
+                                              duration: const Duration(
+                                                milliseconds: 150,
+                                              ),
+                                              height: 34,
+                                              decoration: ShapeDecoration(
+                                                color: remapWeekday == d
+                                                    ? cs.primary
+                                                    : ctx.raisedSurfaceLevel
+                                                        .colorOf(cs),
+                                                shape: AppShape.md,
+                                              ),
+                                              child: Center(
+                                                child: Text(
+                                                  kWeekdayShort[d - 1],
+                                                  style: AppTextStyle.caption1
+                                                      .of(ctx, emphasized: true)
+                                                      .copyWith(
+                                                        color:
+                                                            remapWeekday == d
+                                                            ? cs.onPrimary
+                                                            : cs.onSurface,
+                                                      ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                        onPressed: () {
+                          final norm = normalizeDateStr(dateCtrl.text);
+                          if (norm.isEmpty) {
+                            controller.notify(
+                              '日期格式请使用 YYYY-MM-DD',
+                              level: BannerLevel.warning,
+                            );
+                            return;
+                          }
+                          controller.setDateOverride(
+                            norm,
+                            ScheduleDateOverride(
+                              isHolidayOff: isHolidayOff,
+                              remapToWeekday: isHolidayOff
+                                  ? null
+                                  : remapWeekday,
+                              label: labelCtrl.text.trim(),
+                            ),
+                          );
+                          labelCtrl.clear();
+                          setSheetState(() {});
+                        },
+                        child: const Text('添加'),
+                      ),
+                    ],
+                  ),
+                ),
+                if (sortedKeys.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  GroupedSection(
+                    children: [
+                      for (final key in sortedKeys)
+                        Builder(
+                          builder: (rowCtx) {
+                            final ov = overrides[key]!;
+                            final summary = ov.isHolidayOff
+                                ? '停课'
+                                : '上周${kWeekdayShort[((ov.remapToWeekday ?? 1) - 1).clamp(0, 6)]}课';
+                            final desc = ov.label.isNotEmpty
+                                ? '$summary · ${ov.label}'
+                                : summary;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          key,
+                                          style: AppTextStyle.subheadline
+                                              .of(rowCtx, emphasized: true)
+                                              .copyWith(
+                                                color: cs.onSurface,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          desc,
+                                          style: AppTextStyle.caption1
+                                              .of(rowCtx)
+                                              .copyWith(
+                                                color: cs.onSurfaceVariant,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  SmallActionButton(
+                                    glyph: AppGlyphs.trash,
+                                    destructive: true,
+                                    onPressed: () {
+                                      controller.removeDateOverride(key);
+                                      setSheetState(() {});
+                                    },
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  ).whenComplete(() {
+    dateCtrl.dispose();
+    labelCtrl.dispose();
   });
 }

@@ -414,6 +414,14 @@ void showUpdateSheet(
                                         ],
                                       ),
                                 ),
+                                if (ota.activeNodeLabel.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  PillBadge(
+                                    label: ota.activeNodeLabel,
+                                    backgroundColor: cs.primaryContainer,
+                                    foregroundColor: cs.onPrimaryContainer,
+                                  ),
+                                ],
                                 const Spacer(),
                                 if (ota.totalBytes > 0)
                                   Text(
@@ -458,6 +466,18 @@ void showUpdateSheet(
                         child: const Text('安装更新'),
                       ),
                     ] else ...[
+                      SegmentedControl<OtaDownloadRoute>(
+                        value: ota.route,
+                        segments: const [
+                          (OtaDownloadRoute.mirror, '镜像加速'),
+                          (OtaDownloadRoute.direct, 'GitHub 直连'),
+                        ],
+                        onChanged: (next) {
+                          HapticFeedback.selectionClick();
+                          ota.setRoute(next);
+                        },
+                      ),
+                      const SizedBox(height: 12),
                       if (stage == OtaStage.error &&
                           ota.errorMessage != null) ...[
                         Padding(

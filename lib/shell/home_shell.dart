@@ -6,6 +6,7 @@ import 'package:prism_ui/prism_ui.dart';
 import '../core/glass/theme_controller.dart';
 import '../core/icons/app_glyphs.dart';
 import '../core/models/schedule_models.dart';
+import '../core/native/android_bridge.dart';
 import '../core/state/schedule_controller.dart';
 import '../core/update/ota_controller.dart';
 import '../views/settings_view.dart';
@@ -50,8 +51,64 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     final cur = widget.scheduleController.currentWeek;
     _viewWeek = cur > 0 ? cur : 1;
+    widget.scheduleController.setAccentColor(
+      widget.themeController.seedColor.toARGB32(),
+      sync: false,
+    );
+    widget.themeController.addListener(_onThemeChanged);
     widget.scheduleController.onBanner = _showBanner;
+    widget.scheduleController.setLaunchActionHandler(_handleLaunchAction);
     widget.scheduleController.start();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final initial = await widget.scheduleController.getInitialLaunchAction();
+      if (initial != null && mounted) {
+        _handleLaunchAction(initial);
+      }
+    });
+  }
+
+  void _onThemeChanged() {
+    widget.scheduleController.setAccentColor(
+      widget.themeController.seedColor.toARGB32(),
+    );
+  }
+
+  void _handleLaunchAction(NativeLaunchAction action) {
+    if (!mounted) return;
+    final ctrl = widget.scheduleController;
+    if (action.importText != null && action.importText!.trim().isNotEmpty) {
+      showImportExportSheet(
+        context,
+        controller: ctrl,
+        initialTab: 'import',
+        initialImportText: action.importText!,
+      );
+      return;
+    }
+    if (action.openTab != null) {
+      final targetTab = action.openTab!.clamp(0, _destinations.length - 1);
+      if (_tabIndex != targetTab) {
+        setState(() => _tabIndex = targetTab);
+      }
+    }
+    if (action.courseId != null && action.courseId! > 0) {
+      CourseItem? found;
+      for (final c in ctrl.activeTimetable.items) {
+        if (c.id == action.courseId) {
+          found = c;
+          break;
+        }
+      }
+      if (found != null) {
+        final cur = ctrl.currentWeek;
+        showCourseDetailSheet(
+          context,
+          controller: ctrl,
+          item: found,
+          viewingWeek: cur > 0 ? cur : 1,
+        );
+      }
+    }
   }
 
   @override
@@ -64,6 +121,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.themeController.removeListener(_onThemeChanged);
+    widget.scheduleController.setLaunchActionHandler(null);
     if (widget.scheduleController.onBanner == _showBanner) {
       widget.scheduleController.onBanner = null;
     }

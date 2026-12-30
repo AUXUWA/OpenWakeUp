@@ -31,7 +31,8 @@ class ReminderReceiver : BroadcastReceiver() {
                             val body = intent.getStringExtra(ReminderScheduler.EXTRA_BODY)
                                 ?: "即将开始上课"
                             val notifId = intent.getIntExtra(ReminderScheduler.EXTRA_NOTIF_ID, 20001)
-                            NotificationHelper.showClassReminder(context, notifId, title, body)
+                            val courseId = intent.getIntExtra(ReminderScheduler.EXTRA_COURSE_ID, -1)
+                            NotificationHelper.showClassReminder(context, notifId, title, body, courseId)
                         }
                     }
                     // Always re-chain next reminder (promote to setAlarmClock) & heal boundary alarms.

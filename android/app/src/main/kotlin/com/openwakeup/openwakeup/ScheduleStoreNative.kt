@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
@@ -20,6 +21,7 @@ data class NativeCourse(
     val startWeek: Int,
     val endWeek: Int,
     val weekType: Int,
+    val customWeeks: Set<Int> = emptySet(),
     val colorIdx: Int,
     val customStart: String,
     val customEnd: String,
@@ -28,6 +30,13 @@ data class NativeCourse(
     val endNode: Int get() = startNode + step - 1
 }
 
+data class NativeDateOverride(
+    val isHolidayOff: Boolean = false,
+    val remapToWeekday: Int? = null,
+    val remapToWeek: Int? = null,
+    val label: String = ""
+)
+
 data class NativeTimetable(
     val termName: String,
     val startDate: String,
@@ -35,7 +44,8 @@ data class NativeTimetable(
     val nodeCount: Int,
     val showWeekend: Boolean,
     val nodes: List<NativeNode>,
-    val items: List<NativeCourse>
+    val items: List<NativeCourse>,
+    val dateOverrides: Map<String, NativeDateOverride> = emptyMap()
 )
 
 data class NativeReminderSettings(
@@ -53,8 +63,10 @@ data class NativeReminderSettings(
 data class NativeWidgetSettings(
     val glassAlpha: Float = 0.84f,
     val showTomorrowAfterFinish: Boolean = true,
+    val hideFinishedToday: Boolean = true,
     val weekWidgetShowWeekend: Boolean = false,
-    val showRoom: Boolean = true
+    val showRoom: Boolean = true,
+    val accentColor: Int? = null
 )
 
 data class NativeResolvedCourse(
@@ -63,6 +75,14 @@ data class NativeResolvedCourse(
     val endTime: String,
     val startMin: Int,
     val endMin: Int
+)
+
+enum class NativeTermPhase { BEFORE_TERM, IN_TERM, AFTER_TERM, UNSET }
+
+data class NativeTermStatus(
+    val phase: NativeTermPhase,
+    val week: Int,
+    val daysUntilStart: Int = 0
 )
 
 object ScheduleStoreNative {
@@ -135,6 +155,13 @@ object ScheduleStoreNative {
         return y * 10000 + m * 100 + d
     }
 
+    fun formatDateStr(cal: Calendar): String {
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH) + 1
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        return String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
+    }
+
     fun reminderDedupKey(dateKey: Int, courseId: Int, startMin: Int, leadMinutes: Int): String =
         "${dateKey}_${courseId}_${startMin}_${leadMinutes}"
 
@@ -192,6 +219,14 @@ object ScheduleStoreNative {
             val items = mutableListOf<NativeCourse>()
             for (i in 0 until itemsArr.length()) {
                 val c = itemsArr.optJSONObject(i) ?: continue
+                val customWeeksArr = c.optJSONArray("custom_weeks")
+                val customWeeks = mutableSetOf<Int>()
+                if (customWeeksArr != null) {
+                    for (j in 0 until customWeeksArr.length()) {
+                        val w = customWeeksArr.optInt(j, -1)
+                        if (w in 1..30) customWeeks.add(w)
+                    }
+                }
                 items.add(
                     NativeCourse(
                         id = c.optInt("id", i + 1),
@@ -204,12 +239,34 @@ object ScheduleStoreNative {
                         startWeek = c.optInt("start_week", 1).coerceAtLeast(1),
                         endWeek = c.optInt("end_week", 16).coerceAtLeast(1),
                         weekType = c.optInt("week_type", 0),
+                        customWeeks = customWeeks,
                         colorIdx = c.optInt("color_idx", 0),
                         customStart = c.optString("custom_start", ""),
                         customEnd = c.optString("custom_end", ""),
                         reminderEnabled = c.optBoolean("reminder_enabled", true)
                     )
                 )
+            }
+            val overridesObj = obj.optJSONObject("date_overrides")
+            val dateOverrides = mutableMapOf<String, NativeDateOverride>()
+            if (overridesObj != null) {
+                val keys = overridesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next().trim()
+                    val v = overridesObj.optJSONObject(k) ?: continue
+                    val remapDay = if (v.has("remap_to_weekday") && !v.isNull("remap_to_weekday")) {
+                        v.optInt("remap_to_weekday", 0).takeIf { it in 1..7 }
+                    } else null
+                    val remapWeek = if (v.has("remap_to_week") && !v.isNull("remap_to_week")) {
+                        v.optInt("remap_to_week", 0).takeIf { it in 1..30 }
+                    } else null
+                    dateOverrides[k] = NativeDateOverride(
+                        isHolidayOff = v.optBoolean("is_holiday_off", false),
+                        remapToWeekday = remapDay,
+                        remapToWeek = remapWeek,
+                        label = v.optString("label", "")
+                    )
+                }
             }
             NativeTimetable(
                 termName = obj.optString("term_name", "我的课表"),
@@ -218,7 +275,8 @@ object ScheduleStoreNative {
                 nodeCount = obj.optInt("node_count", 12).coerceIn(6, 16),
                 showWeekend = obj.optBoolean("show_weekend", false),
                 nodes = if (nodes.isEmpty()) DEFAULT_NODES else nodes,
-                items = items
+                items = items,
+                dateOverrides = dateOverrides
             )
         } catch (_: Exception) {
             null
@@ -263,11 +321,16 @@ object ScheduleStoreNative {
             .getString(KEY_WIDGET, null) ?: return NativeWidgetSettings()
         return try {
             val obj = JSONObject(raw)
+            val accentColor = if (obj.has("accent_color") && !obj.isNull("accent_color")) {
+                obj.optLong("accent_color", 0L).toInt()
+            } else null
             NativeWidgetSettings(
                 glassAlpha = obj.optDouble("glass_alpha", 0.84).toFloat().coerceIn(0.35f, 1.0f),
                 showTomorrowAfterFinish = obj.optBoolean("show_tomorrow_after_finish", true),
+                hideFinishedToday = obj.optBoolean("hide_finished_today", true),
                 weekWidgetShowWeekend = obj.optBoolean("week_widget_show_weekend", false),
-                showRoom = obj.optBoolean("show_room", true)
+                showRoom = obj.optBoolean("show_room", true),
+                accentColor = accentColor
             )
         } catch (_: Exception) {
             NativeWidgetSettings()
@@ -285,22 +348,26 @@ object ScheduleStoreNative {
         return if (dow == Calendar.SUNDAY) 7 else dow - 1
     }
 
-    fun calcCurrentWeek(startDate: String, maxWeek: Int, target: Calendar = Calendar.getInstance()): Int {
+    fun calcTermStatus(
+        startDate: String,
+        maxWeek: Int,
+        target: Calendar = Calendar.getInstance()
+    ): NativeTermStatus {
         val parts = startDate.trim().split("-", "/")
-        if (parts.size != 3) return 0
-        val y = parts[0].toIntOrNull() ?: return 0
-        val m = parts[1].toIntOrNull() ?: return 0
-        val d = parts[2].toIntOrNull() ?: return 0
+        if (parts.size != 3) return NativeTermStatus(NativeTermPhase.UNSET, 0)
+        val y = parts[0].toIntOrNull() ?: return NativeTermStatus(NativeTermPhase.UNSET, 0)
+        val m = parts[1].toIntOrNull() ?: return NativeTermStatus(NativeTermPhase.UNSET, 0)
+        val d = parts[2].toIntOrNull() ?: return NativeTermStatus(NativeTermPhase.UNSET, 0)
 
         val utc = TimeZone.getTimeZone("UTC")
-        val startCal = Calendar.getInstance(utc).apply {
+        val rawStartCal = Calendar.getInstance(utc).apply {
             clear()
             set(y, m - 1, d, 0, 0, 0)
         }
-        // Align to Monday of start week
-        val startIso = isoWeekday(startCal)
-        startCal.add(Calendar.DAY_OF_YEAR, -(startIso - 1))
-
+        val startMonCal = (rawStartCal.clone() as Calendar).apply {
+            val startIso = isoWeekday(this)
+            add(Calendar.DAY_OF_YEAR, -(startIso - 1))
+        }
         val refCal = Calendar.getInstance(utc).apply {
             clear()
             set(
@@ -312,15 +379,37 @@ object ScheduleStoreNative {
                 0
             )
         }
-        val diffMillis = refCal.timeInMillis - startCal.timeInMillis
-        if (diffMillis < 0) return 0
-        val diffDays = TimeUnit.MILLISECONDS.toDays(diffMillis).toInt()
+
+        val diffFromMon = refCal.timeInMillis - startMonCal.timeInMillis
+        if (diffFromMon < 0) {
+            val diffToRaw = TimeUnit.MILLISECONDS.toDays(
+                rawStartCal.timeInMillis - refCal.timeInMillis
+            ).toInt()
+            val diffToMon = TimeUnit.MILLISECONDS.toDays(-diffFromMon).toInt()
+            return NativeTermStatus(
+                phase = NativeTermPhase.BEFORE_TERM,
+                week = 0,
+                daysUntilStart = if (diffToRaw > 0) diffToRaw else diffToMon
+            )
+        }
+
+        val diffDays = TimeUnit.MILLISECONDS.toDays(diffFromMon).toInt()
         val week = diffDays / 7 + 1
-        return if (week > maxWeek.coerceAtLeast(1)) 0 else week
+        return if (week > maxWeek.coerceAtLeast(1)) {
+            NativeTermStatus(NativeTermPhase.AFTER_TERM, 0)
+        } else {
+            NativeTermStatus(NativeTermPhase.IN_TERM, week)
+        }
     }
+
+    fun calcCurrentWeek(startDate: String, maxWeek: Int, target: Calendar = Calendar.getInstance()): Int =
+        calcTermStatus(startDate, maxWeek, target).week
 
     fun isCourseActiveInWeek(course: NativeCourse, week: Int): Boolean {
         if (week <= 0) return true
+        if (course.customWeeks.isNotEmpty()) {
+            return course.customWeeks.contains(week)
+        }
         if (week < course.startWeek || week > course.endWeek) return false
         if (course.weekType == 1 && week % 2 == 0) return false
         if (course.weekType == 2 && week % 2 == 1) return false
@@ -347,9 +436,22 @@ object ScheduleStoreNative {
     }
 
     fun coursesForDate(timetable: NativeTimetable, date: Calendar): List<NativeResolvedCourse> {
-        val rawWeek = calcCurrentWeek(timetable.startDate, timetable.maxWeek, date)
-        val effectiveWeek = if (rawWeek > 0) rawWeek else 1
-        val weekday = isoWeekday(date)
+        val dateStr = formatDateStr(date)
+        val override = timetable.dateOverrides[dateStr]
+        if (override != null && override.isHolidayOff) {
+            return emptyList()
+        }
+
+        val termStatus = calcTermStatus(timetable.startDate, timetable.maxWeek, date)
+        if (override == null &&
+            (termStatus.phase == NativeTermPhase.BEFORE_TERM ||
+                termStatus.phase == NativeTermPhase.AFTER_TERM)
+        ) {
+            return emptyList()
+        }
+
+        val effectiveWeek = override?.remapToWeek ?: if (termStatus.week > 0) termStatus.week else 1
+        val weekday = override?.remapToWeekday ?: isoWeekday(date)
         return timetable.items
             .filter { it.day == weekday && isCourseActiveInWeek(it, effectiveWeek) }
             .sortedBy { it.startNode }

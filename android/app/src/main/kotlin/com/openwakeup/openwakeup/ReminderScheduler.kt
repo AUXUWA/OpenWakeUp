@@ -19,6 +19,7 @@ object ReminderScheduler {
     const val EXTRA_TITLE = "extra_title"
     const val EXTRA_BODY = "extra_body"
     const val EXTRA_NOTIF_ID = "extra_notif_id"
+    const val EXTRA_COURSE_ID = "extra_course_id"
 
     private const val CLASS_ALARM_BASE = 10000
     private const val MAX_CLASS_ALARM_SLOTS = 24
@@ -185,7 +186,8 @@ object ReminderScheduler {
                     context = context,
                     notificationId = notificationIdFor(occ),
                     title = title,
-                    body = body
+                    body = body,
+                    courseId = occ.course.id
                 )
                 ScheduleStoreNative.markReminderSent(context, dedupKey, keepDateKeys)
                 delivered++
@@ -276,6 +278,7 @@ object ReminderScheduler {
                     putExtra(EXTRA_TITLE, title)
                     putExtra(EXTRA_BODY, body)
                     putExtra(EXTRA_NOTIF_ID, notificationIdFor(primary.occ))
+                    putExtra(EXTRA_COURSE_ID, primary.occ.course.id)
                 }
                 val pi = PendingIntent.getBroadcast(
                     context,
@@ -322,16 +325,35 @@ object ReminderScheduler {
                     }
                 }
             } else {
-                val briefCal = (nowCal.clone() as Calendar).apply {
-                    set(Calendar.HOUR_OF_DAY, reminder.dailyBriefHour)
-                    set(Calendar.MINUTE, reminder.dailyBriefMinute)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                    if (timeInMillis <= nowMillis + 5_000L) {
-                        add(Calendar.DAY_OF_YEAR, 1)
+                // Find the next valid active-term day (up to 14 days) so vacation days
+                // do not schedule pointless morning/evening briefs.
+                for (dayOffset in 0 until 14) {
+                    val briefCal = (nowCal.clone() as Calendar).apply {
+                        add(Calendar.DAY_OF_YEAR, dayOffset)
+                        set(Calendar.HOUR_OF_DAY, reminder.dailyBriefHour)
+                        set(Calendar.MINUTE, reminder.dailyBriefMinute)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
                     }
+                    if (briefCal.timeInMillis <= nowMillis + 5_000L) continue
+                    val targetDay = (briefCal.clone() as Calendar).apply {
+                        if (reminder.dailyBriefMode == "evening") add(Calendar.DAY_OF_YEAR, 1)
+                    }
+                    val override = timetable.dateOverrides[ScheduleStoreNative.formatDateStr(targetDay)]
+                    val status = ScheduleStoreNative.calcTermStatus(
+                        timetable.startDate,
+                        timetable.maxWeek,
+                        targetDay
+                    )
+                    if (override == null &&
+                        (status.phase == NativeTermPhase.BEFORE_TERM ||
+                            status.phase == NativeTermPhase.AFTER_TERM)
+                    ) {
+                        continue
+                    }
+                    targetMillis = briefCal.timeInMillis
+                    break
                 }
-                targetMillis = briefCal.timeInMillis
             }
 
             if (targetMillis != null) {
